@@ -156,7 +156,6 @@ function mountSong(c) {
     <div id="dock"><div id="keys">
       <div class="step"><button class="pm" data-act="key-" aria-label="Key down a half step">−</button><button class="val" data-act="keys"><span>Key</span><strong id="v-key"></strong></button><button class="pm" data-act="key+" aria-label="Key up a half step">+</button></div>
       <div class="step"><button class="pm" data-act="capo-" aria-label="Capo down one fret">−</button><button class="val" data-act="capos"><span>Capo</span><strong id="v-capo"></strong></button><button class="pm" data-act="capo+" aria-label="Capo up one fret">+</button></div></div>
-      <div id="shape" aria-live="polite"><strong></strong> <span></span></div>
       <div id="play"><button id="b-scroll" data-act="scroll" aria-pressed="false">Scroll</button><button id="b-metro" data-act="metro"><span id="v-bpm"></span></button><button data-act="display">Display</button></div></div>`;
   if (metro.id !== c.ctx) { if (!metro.ear) metro.stop(); metro.id = c.ctx; metro.bpm = c.song.tempo || 80; metro.shift = 0; metro.heard = false; metro.ear?.tracker.reset(c.song.tempo || 0); }
   metro.beats = parseInt(c.song.time, 10) || 4;
@@ -198,9 +197,6 @@ function renderChart() {
   ch.innerHTML = inkBar(c) + (sheetOf ? note + Ink.page(sheetOf, c.song.body, ch => M.isChord(ch) ? fn(ch) : ch, prefs.mode === 'shapes' && c.capo ? `${c.key} (capo ${c.capo}, play ${c.shape})` : c.key) : (!M.chordsOf(c.song.body).length ? `<p class="nochords"><span>${c.song.body.trim() ? 'This song has lyrics but no chords yet.' : 'This song has no words or chords yet.'}</span><button data-go="edit-${c.song.id}">Add chords</button></p>` : '') + note + M.parse(c.song.body).map(s => `<section data-l="${esc(s.label)}" class="${/^chorus|^refrain|^coro\b|^(final|last) chorus/i.test(s.label) ? 'cho' : ''}">${s.label ? `<h3>${esc(s.label)}</h3>` : ''}${s.lines.map(l => lineHtml(l, fn)).join('')}</section>`).join(''))
     + (c.song.copyright || c.song.ccli ? `<p class="cr">${esc([c.song.copyright, c.song.ccli && 'CCLI ' + c.song.ccli].filter(Boolean).join(' · '))}</p>` : '');
   $('v-key').textContent = c.key; $('v-capo').textContent = c.capo || 'None'; metro.show();
-  const [a, b] = $('shape').children;
-  a.textContent = prefs.mode === 'numbers' ? 'Showing numbers' : prefs.mode === 'concert' ? `Showing concert chords in ${c.key}` : c.capo ? `Play ${c.shape} shapes` : `Play in ${c.key}`;
-  b.textContent = prefs.mode === 'shapes' ? (c.capo ? `with capo ${c.capo}, sounds in ${c.key}` : 'no capo') : c.capo ? `Capo ${c.capo} not applied to chart` : '';
   $('changed').hidden = !c.changed;
   $('changed').firstElementChild.textContent = `Changed on this device only. Saved as ${c.base.key}${c.base.capo ? ', capo ' + c.base.capo : ', no capo'}.`;
   document.querySelector('[data-act="capo-"]').disabled = c.capo <= 0; document.querySelector('[data-act="capo+"]').disabled = c.capo >= 11;

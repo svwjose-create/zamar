@@ -71,7 +71,7 @@
     status(songs, sets) { count = songs.size; newest = Math.max(0, ...[...songs.values(), ...sets.values()].map(x => x.updated || 0)); L.paint(); },
     paint() {
       const b = get('backedup', 0), due = count && newest > b;
-      el('here').textContent = [ready ? 'Ready without internet.' : 'Getting ready to work without internet…', !count ? '' : !b ? 'Not backed up yet.' : `Last backup ${day(b)}${due ? '. You’ve made changes since.' : '.'}`].filter(Boolean).join(' ');
+      el('here').textContent = [ready ? '' : 'Getting ready to work without internet…', !count ? '' : !b ? 'Not backed up yet.' : `Last backup ${day(b)}${due ? '. You’ve made changes since.' : '.'}`].filter(Boolean).join(' ');
       el('here').classList.toggle('due', !!due); el('update').hidden = !waiting;
     },
     backed() { set('backedup', Date.now()); L.paint(); },
