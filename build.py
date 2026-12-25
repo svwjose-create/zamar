@@ -61,6 +61,8 @@ html = swap(html, [
 css = (app / 'app.css').read_text() + """
 @font-face{font-family:"Hanken Grotesk";font-weight:100 900;src:url(hanken-grotesk.woff2) format("woff2")}
 #app{padding:env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);background:var(--wine)}
+/* newer iPads fade the strip just under the clock, so start below it */
+@media(display-mode:standalone){#app{padding-top:calc(env(safe-area-inset-top) + 16px)}}
 #side,#main{background:var(--bg)}#side footer{padding-bottom:max(12px,env(safe-area-inset-bottom))}
 #here{font-size:13px;line-height:1.35;color:var(--mute)}#here.due{color:var(--chord);font-weight:600}
 .empty ol{padding-left:1.4em;display:grid;gap:10px;font-size:18px;max-width:34em}
