@@ -111,5 +111,24 @@ const Ink = (() => {
     if (!any) return s; if (!left.length) return null;
     return { ...s, d: left.map(p => 'M' + p.map(at).join('L') + (p.length === 1 ? 'L' + at(p[0]) : '')).join('') };
   }
-  return { page, settle, curve, rub };
+  const box = s => steps(s).box;
+  const shift = (s, dx, dy) => { let n = 0; return { ...s, d: s.d.replace(/-?[\d.]+/g, x => n1(+x + (n++ % 2 ? dy : dx))) }; };
+  // What still shows of stroke i once OnSong's own eraser marks after it are applied; null when they cover all of it.
+  function shown(ink, i) {
+    let s = ink[i]; if (!s || s.off || s.k === 2 || !/^[MLQ\d .\-]*$/.test(s.d) || !steps(s).runs.length) return null;
+    for (let j = i + 1; j < ink.length; j++) if (ink[j].k === 2 && !ink[j].off) for (const run of steps(ink[j]).runs) for (let k = 0; k < run.length; k++) if (!(s = rub(s, run[Math.max(0, k - 1)], run[k], ((+ink[j].w || 2) - (+s.w || 2)) / 2))) return null;
+    return s;
+  }
+  const near = (s, p) => { let m = Infinity; for (const run of steps(s).runs) for (const q of run) m = Math.min(m, Math.hypot(q[0] - p[0], q[1] - p[1])); return m - (+s.w || 2) / 2; };
+  // The writing around stroke i: strokes close enough to belong to the same words.
+  function group(ink, i) {
+    const got = new Set([i]), todo = [i], all = ink.map((s, k) => shown(ink, k) && box(shown(ink, k)));
+    while (todo.length) { const a = all[todo.pop()]; all.forEach((b, k) => { if (b && !got.has(k) && b[0] - a[2] < 18 && a[0] - b[2] < 18 && b[1] - a[3] < 5 && a[1] - b[3] < 5) { got.add(k); todo.push(k); } }); }
+    return [...got];
+  }
+  function circled(ink, loop) {
+    const inside = ([x, y]) => { let c = false; for (let i = 0, j = loop.length - 1; i < loop.length; j = i++) { const [a, b] = loop[i], [d, e] = loop[j]; if (b > y !== e > y && x < (d - a) * (y - b) / (e - b) + a) c = !c; } return c; };
+    return ink.map((s, i) => i).filter(i => { const s = shown(ink, i); if (!s) return false; const pts = steps(s).runs.flat(); return pts.filter(inside).length > pts.length / 2; });
+  }
+  return { page, settle, curve, rub, box, shift, shown, near, group, circled };
 })();

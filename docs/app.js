@@ -4,7 +4,7 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const store = { get(k, d) { try { return JSON.parse(localStorage.getItem('wsb.' + k)) ?? d; } catch { return d; } }, set(k, v) { try { localStorage.setItem('wsb.' + k, JSON.stringify(v)); } catch { } } };
 const newId = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), n => 'abcdefghijklmnopqrstuvwxyz234567'[n % 32]).join('');
 const ico = d => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg>`;
-const I = { back: 'M15 5l-7 7 7 7', prev: 'M15 5l-7 7 7 7', next: 'M9 5l7 7-7 7', up: 'M6 15l6-6 6 6', down: 'M6 9l6 6 6-6', x: 'M6 6l12 12M18 6L6 18', wide: 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5', more: 'M5 12h.01M12 12h.01M19 12h.01' };
+const I = { undo: 'M9 14L4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3', redo: 'M15 14l5-5-5-5M20 9H10a6 6 0 0 0 0 12h3', back: 'M15 5l-7 7 7 7', prev: 'M15 5l-7 7 7 7', next: 'M9 5l7 7-7 7', up: 'M6 15l6-6 6 6', down: 'M6 9l6 6 6-6', x: 'M6 6l12 12M18 6L6 18', wide: 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5', more: 'M5 12h.01M12 12h.01M19 12h.01' };
 
 const prefs = Object.assign({ size: 18, cols: 1, mode: 'shapes', speed: 5, sort: 'title', dark: false, stage: false, click: true, hand: true }, store.get('prefs', {}));
 if (!prefs.page) prefs.page = prefs.dark ? 'dark' : 'auto'; // was a dark on/off switch before
@@ -213,7 +213,7 @@ function startWrite() {
   if (doc) doc = Ink.settle(doc, s.body);
   else { const head = [s.title, s.artist, 'Key: ' + (s.key || s.typed || ''), ''].filter((x, i) => x || i === 3); doc = { page: [...head, ...body], head: head.length, top: 39, left: 54, own: 1, ink: [] }; }
   id = newId(); // each session writes a new page, so the stored one from before is never written over
-  if (prefs.pen.tool === 'rub') prefs.pen.tool = prefs.pen.ink || 'FF0000'; // never start with the eraser in hand
+  if (['rub', 'move'].includes(prefs.pen.tool)) prefs.pen.tool = prefs.pen.ink || 'FF0000'; // never start with the eraser in hand
   stopScroll(); openKC(false); prefs.hand = true; savePrefs();
   pen = { song: s.id, id, doc, was, at: hashOf(route), undo: [], redo: [], first: true, touched: false };
   penBar(); renderChart();
@@ -223,7 +223,7 @@ function startWrite() {
 function penBar() {
   if (!$('pens')) return; $('play').hidden = !!pen; $('pens').hidden = !pen; if (!pen) return; const P = prefs.pen;
   $('pens').innerHTML = PENS.map(([c, name, css]) => `<button data-pen="${c}" aria-pressed="${P.tool === c}" aria-label="${name}" title="${name}"><i class="${c.length > 6 ? 'hl' : ''}" style="background:${css}"></i></button>`).join('')
-    + `<button data-pen="rub" aria-pressed="${P.tool === 'rub'}">Eraser</button><button data-act="pensize">${P.big ? 'Thick' : 'Thin'}</button><button data-act="undo" ${pen.undo.length ? '' : 'disabled'}>Undo</button><button data-act="redo" ${pen.redo.length ? '' : 'disabled'}>Redo</button><button data-act="finger">${P.finger ? 'Finger writes' : 'Pencil only'}</button><span id="pensaved" role="status"></span><button class="done" data-act="endwrite">Done</button>`;
+    + `<button data-pen="rub" aria-pressed="${P.tool === 'rub'}">Eraser</button><button data-pen="move" aria-pressed="${P.tool === 'move'}">Move</button><button data-act="pensize">${P.big ? 'Thick' : 'Thin'}</button><button data-act="undo" ${pen.undo.length ? '' : 'disabled'} aria-label="Undo" title="Undo">${ico(I.undo)}</button><button data-act="redo" ${pen.redo.length ? '' : 'disabled'} aria-label="Redo" title="Redo">${ico(I.redo)}</button><button data-act="finger">${P.finger ? 'Finger: on' : 'Finger: off'}</button><span id="pensaved" role="status"></span><button class="done" data-act="endwrite">Done</button>`;
   penSaved();
 }
 function penSaved() { if ($('pensaved') && pen) $('pensaved').textContent = pen.unsaved ? 'Not saved yet' : pen.busy ? 'Saving…' : pen.touched ? 'Saved' : ''; }
@@ -253,19 +253,49 @@ async function endWrite(leaving) {
   if (p.touched && !seen(p.doc)) { await p.busy; const s = songs.get(p.song); if (s?.ink === p.id) await put('songs', p.song, { ...s, ink: '' }, true); }
   if (leaving) return; mounted = ''; render(); if ($('scroller')) $('scroller').scrollTop = y;
 }
-function undoPen(from, to) { liftPen(); if (!pen[from].length) return; pen[to].push(pen.doc.ink); penChange(pen[from].pop()); renderChart(); penBar(); }
+function undoPen(from, to) { liftPen(); if (!pen[from].length) return; pen.sel = []; pen[to].push(pen.doc.ink); penChange(pen[from].pop()); renderChart(); penBar(); }
 // ---- the pencil or finger itself
 let live = null, two = null;
 const place = e => { const v = document.querySelector('#chart svg.sheet'), b = v.getBoundingClientRect(), q = v.viewBox.baseVal, m = 3; return [Math.min(q.x + q.width - m, Math.max(q.x + m, q.x + (e.clientX - b.left) * q.width / b.width)), Math.min(q.y + q.height - m, Math.max(q.y + m, q.y + (e.clientY - b.top) * q.height / b.height))]; };
 const mine = e => e.pointerType !== 'touch' || prefs.pen.finger;
 function penDown(e) {
   if (!pen || e.button > 0 || !e.target.closest('svg.sheet')) return;
-  if (e.pointerType === 'pen' && prefs.pen.finger && !store.get('pencil', false)) { store.set('pencil', true); prefs.pen.finger = false; savePrefs(); penBar(); toast('Pencil found, so your finger now scrolls. Tap “Pencil only” to write with a finger too.'); }
+  if (e.pointerType === 'pen' && prefs.pen.finger && !store.get('pencil', false)) { store.set('pencil', true); prefs.pen.finger = false; savePrefs(); penBar(); toast('Pencil found, so your finger now scrolls. Tap “Finger: off” to write with a finger too.'); }
   if (!mine(e) || live) return; e.preventDefault();
   const v = document.querySelector('#chart svg.sheet'), p = place(e), T = prefs.pen.tool, big = prefs.pen.big; try { v.setPointerCapture(e.pointerId); } catch { }
   live = { id: e.pointerId, pts: [p], was: pen.doc.ink, ink: pen.doc.ink };
+  if (T === 'move') return moveDown(v, p);
   if (T === 'rub') { live.r = big ? 14 : 6; live.el = document.createElementNS(v.namespaceURI, 'circle'); live.el.setAttribute('r', live.r); live.el.setAttribute('class', 'rub'); v.append(live.el); rubTo(p, p); }
   else { live.s = { c: T, w: T.length > 6 ? (big ? 20 : 13) : big ? 4 : 2.2, k: T.length > 6 ? 1 : 0, d: '' }; live.el = document.createElementNS(v.namespaceURI, 'path'); live.el.setAttribute('stroke', PENS.find(x => x[0] === T)?.[2] || 'var(--pen)'); live.el.setAttribute('stroke-width', live.s.w); if (T.length > 6) live.el.setAttribute('opacity', .5); v.querySelector('.pen').append(live.el); live.el.setAttribute('d', Ink.curve(live.pts)); }
+}
+// ---- moving: touch writing to pick it up, or circle it first
+function pick(list) { if (!pen) return; pen.sel = list; drawPick(); }
+function drawPick(dx = 0, dy = 0) {
+  const v = document.querySelector('#chart svg.sheet'); if (!v) return; v.querySelector('.pick')?.remove(); if (!pen?.sel?.length) return;
+  const b = pickBox(), r = document.createElementNS(v.namespaceURI, 'rect'); r.setAttribute('class', 'pick'); r.setAttribute('x', b[0] - 6 + dx); r.setAttribute('y', b[1] - 6 + dy); r.setAttribute('width', b[2] - b[0] + 12); r.setAttribute('height', b[3] - b[1] + 12); r.setAttribute('rx', 6); v.append(r);
+}
+const pickBox = () => pen.sel.map(i => Ink.box(Ink.shown(pen.doc.ink, i))).reduce((a, b) => [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[2], b[2]), Math.max(a[3], b[3])]);
+function moveDown(v, p) {
+  const ink = pen.doc.ink, b = pen.sel?.length ? pickBox() : null; live.move = true;
+  if (!b || p[0] < b[0] - 12 || p[0] > b[2] + 12 || p[1] < b[1] - 12 || p[1] > b[3] + 12) {
+    let best = -1, d = 12; ink.forEach((s, i) => { const w = Ink.shown(ink, i), n = w ? Ink.near(w, p) : 99; if (n < d) { d = n; best = i; } });
+    pick(best < 0 ? [] : Ink.group(ink, best));
+  }
+  if (pen.sel.length) { live.box = pickBox(); live.page = v.viewBox.baseVal; live.by = [0, 0]; }
+  else { live.el = document.createElementNS(v.namespaceURI, 'path'); live.el.setAttribute('class', 'loop'); v.append(live.el); }
+}
+function moveTo(p) {
+  if (!live.box) return live.el.setAttribute('d', Ink.curve(live.pts));
+  const [x, y] = live.pts[0], b = live.box, g = live.page, hold = (n, lo, hi) => Math.max(Math.min(lo, 0), Math.min(Math.max(hi, 0), n)); // never off the page
+  live.by = [hold(p[0] - x, g.x + 3 - b[0], g.x + g.width - 3 - b[2]), hold(p[1] - y, g.y + 3 - b[1], g.y + g.height - 3 - b[3])];
+  for (const i of pen.sel) document.querySelector(`#chart .pen [data-i="${i}"]`)?.setAttribute('transform', `translate(${live.by})`); drawPick(...live.by);
+}
+function moveUp(l) {
+  if (!l.box) { l.el.remove(); return pick(l.pts.length > 5 ? Ink.circled(pen.doc.ink, l.pts) : []); }
+  if (Math.hypot(...l.by) < 1.5) { renderChart(); return; }
+  // Moved strokes go last, so an old OnSong eraser mark can't hide them in their new place.
+  const set = new Set(pen.sel), rest = l.was.filter((s, i) => !set.has(i)), gone = [...set].sort((a, b) => a - b).map(i => Ink.shift(Ink.shown(l.was, i), ...l.by));
+  pen.undo.push(l.was); if (pen.undo.length > 200) pen.undo.shift(); pen.redo = []; pen.sel = gone.map((s, i) => rest.length + i); penChange([...rest, ...gone]); renderChart(); penBar();
 }
 function rubTo(a, b) {
   live.el.setAttribute('cx', b[0]); live.el.setAttribute('cy', b[1]);
@@ -273,19 +303,20 @@ function rubTo(a, b) {
 }
 function penMove(e) {
   if (!live || e.pointerId !== live.id) return; e.preventDefault();
-  for (const q of e.getCoalescedEvents?.().length ? e.getCoalescedEvents() : [e]) { const p = place(q), l = live.pts.at(-1); if (Math.hypot(p[0] - l[0], p[1] - l[1]) < .7) continue; live.pts.push(p); if (live.r) rubTo(l, p); }
+  for (const q of e.getCoalescedEvents?.().length ? e.getCoalescedEvents() : [e]) { const p = place(q), l = live.pts.at(-1); if (Math.hypot(p[0] - l[0], p[1] - l[1]) < .7) continue; live.pts.push(p); if (live.r) rubTo(l, p); if (live.move) moveTo(p); }
   if (live.s) live.el.setAttribute('d', Ink.curve(live.pts));
 }
 function penUp(e) { if (live && (!e || e.pointerId === live.id)) liftPen(); }
 // Ends the stroke in hand and keeps it. An interrupted stroke is kept as well.
 function liftPen() {
   const l = live; if (!l || !pen) { live = null; return; } live = null;
+  if (l.move) return moveUp(l);
   if (l.r) { l.el.remove(); if (!l.hit) return; }
   const ink = l.s ? [...l.was, { ...l.s, d: Ink.curve(l.pts) }] : l.ink.filter(Boolean);
   pen.undo.push(l.was); if (pen.undo.length > 200) pen.undo.shift(); pen.redo = []; penChange(ink);
   if (l.s) l.el.setAttribute('data-i', ink.length - 1); else renderChart(); penBar();
 }
-function dropLive() { if (!live) return; const l = live; live = null; l.el.remove(); if (l.hit) renderChart(); }
+function dropLive() { if (!live) return; const l = live; live = null; l.el?.remove(); if (l.hit || l.move) renderChart(); }
 // Two fingers scroll while a finger writes. The Pencil never scrolls, and a resting hand can't move the page mid-stroke.
 function penTouch(e) {
   if (!pen) return; const t = [...e.touches];
@@ -314,7 +345,7 @@ function renderChart() {
   ch.innerHTML = (writing ? '' : inkBar(c)) + (sheetOf ? note + Ink.page(sheetOf, c.song.body, ch => M.isChord(ch) ? fn(ch) : ch, prefs.mode === 'shapes' && c.capo ? `${c.key} (capo ${c.capo}, play ${c.shape})` : c.key, writing) : (!M.chordsOf(c.song.body).length ? `<p class="nochords"><span>${c.song.body.trim() ? 'This song has lyrics but no chords yet.' : 'This song has no words or chords yet.'}</span><button data-go="edit-${c.song.id}">Add chords</button></p>` : '') + note + M.parse(c.song.body).map(s => `<section data-l="${esc(s.label)}" class="${/^chorus|^refrain|^coro\b|^(final|last) chorus/i.test(s.label) ? 'cho' : ''}">${s.label ? `<h3>${esc(s.label)}</h3>` : ''}${s.lines.map(l => lineHtml(l, fn)).join('')}</section>`).join(''))
     + (c.song.copyright || c.song.ccli ? `<p class="cr">${esc([c.song.copyright, c.song.ccli && 'CCLI ' + c.song.ccli].filter(Boolean).join(' · '))}</p>` : '');
   $('v-key').textContent = $('s-key').textContent = c.key; $('v-capo').textContent = c.capo || 'None'; $('s-capo').textContent = c.capo ? 'Capo ' + c.capo : 'No capo'; metro.show();
-  applyFit(); $('changed').hidden = !c.changed;
+  if (writing) drawPick(); applyFit(); $('changed').hidden = !c.changed;
   $('changed').firstElementChild.textContent = `Changed on this device only. Saved as ${c.base.key}${c.base.capo ? ', capo ' + c.base.capo : ', no capo'}.`;
   document.querySelector('[data-act="capo-"]').disabled = c.capo <= 0; document.querySelector('[data-act="capo+"]').disabled = c.capo >= 11;
 }
@@ -750,7 +781,7 @@ document.addEventListener('click', async e => {
   const b = e.target.closest('button'); if (!b || b.disabled) return; const d = b.dataset;
   if (d.go) { closeSheet(); go(d.go); }
   else if (d.act) act[d.act]?.();
-  else if (d.jump) jumpTo(d.jump); else if (d.pen) { prefs.pen.tool = d.pen; if (d.pen !== 'rub') prefs.pen.ink = d.pen; savePrefs(); penBar(); } else if (d.oldink) bringBack(+d.oldink);
+  else if (d.jump) jumpTo(d.jump); else if (d.pen) { prefs.pen.tool = d.pen; if (PENS.some(x => x[0] === d.pen)) prefs.pen.ink = d.pen; pick([]); if (d.pen === 'move' && !store.get('movehint', false)) { store.set('movehint', true); toast('Touch your writing and drag it. To move only part of it, or more of it, draw a circle around that first.'); } savePrefs(); penBar(); } else if (d.oldink) bringBack(+d.oldink);
   else if (d.key) { closeSheet(); setKC(d.key, current().capo); }
   else if (d.capo) { closeSheet(); setKC(current().key, +d.capo); }
   else if (d.mv) moveItem(d.uid, +d.mv);
