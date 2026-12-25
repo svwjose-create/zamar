@@ -167,6 +167,7 @@ body.inmain #side{display:none}body:not(.inmain) #main{display:none}
 #kcmenu{position:absolute;top:8px;right:12px;max-width:calc(100% - 24px);background:var(--bg);border:1px solid var(--line);border-radius:14px;padding:12px;box-shadow:0 12px 40px #0005}
 #keys{display:grid;gap:10px}.step .val{flex:1;min-width:120px}.step .pm{width:60px}
 .step button{background:var(--wine2);border-color:transparent;color:#fff}.step button:hover{background:light-dark(#8f2b54,#722044)}
+#d-fit{width:100%;margin:6px 0 4px}
 
 @font-face{font-family:"Hanken Grotesk";font-weight:100 900;src:url(hanken-grotesk.woff2) format("woff2")}
 #app{padding:env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);background:var(--wine)}

@@ -8,6 +8,8 @@ const I = { back: 'M15 5l-7 7 7 7', prev: 'M15 5l-7 7 7 7', next: 'M9 5l7 7-7 7'
 
 const prefs = Object.assign({ size: 18, cols: 1, mode: 'shapes', speed: 5, sort: 'title', dark: false, stage: false, click: true, hand: true }, store.get('prefs', {}));
 if (!prefs.page) prefs.page = prefs.dark ? 'dark' : 'auto'; // was a dark on/off switch before
+// Fitting a song to the screen used to overwrite the reader's own text size; it is now remembered per song, apart from it.
+if (!prefs.fits) { prefs.fits = {}; if (prefs.size < 16) prefs.size = 18; }
 const paintPage = () => { document.body.classList.toggle('darkpage', prefs.page === 'dark'); document.body.classList.toggle('whitepage', prefs.page === 'white'); };
 const savePrefs = () => store.set('prefs', prefs);
 let ov = store.get('ov', {});            // key and capo tried on this device but not saved: {context:{key,capo}}
@@ -179,6 +181,7 @@ function mountSong(c) {
     });
     if (!store.get('taphint', false)) { store.set('taphint', true); toast('Tap the right side of the song for the next one, or the left side to go back.'); }
   }
+  fitWatch.disconnect(); fitWatch.observe($('scroller'));
   $('scroller').addEventListener('pointerdown', () => { if (auto) auto.hold = true; }); $('scroller').addEventListener('scroll', () => { if (auto && Math.abs($('scroller').scrollTop - auto.y) > 3) auto.y = $('scroller').scrollTop; });
 }
 // Handwriting lives beside its song (ink/{id}) and is fetched when the song is opened, or ahead of time in a setlist.
@@ -196,6 +199,7 @@ function inkBar(c) {
   const on = inkOn(c), have = inks.has(c.song.ink), bad = inkBad.has(c.song.ink);
   return `<div class="inkbar">${on && !have ? `<span>${bad ? 'Your handwriting for this song didn’t open. It is still saved.' : 'Opening your handwriting…'}</span>${bad ? '<button data-act="inkretry">Try again</button>' : ''}` : `<button data-act="hand">${on ? 'Hide handwriting' : 'Show handwriting'}</button>`}</div>`;
 }
+const fitWatch = new ResizeObserver(() => applyFit()); // turning the iPad, or the metronome bar opening, refits the song
 function renderChart() {
   const c = current(); if (!c || !$('chart')) return;
   const fn = shown(c), ch = $('chart');
@@ -205,7 +209,7 @@ function renderChart() {
   ch.innerHTML = inkBar(c) + (sheetOf ? note + Ink.page(sheetOf, c.song.body, ch => M.isChord(ch) ? fn(ch) : ch, prefs.mode === 'shapes' && c.capo ? `${c.key} (capo ${c.capo}, play ${c.shape})` : c.key) : (!M.chordsOf(c.song.body).length ? `<p class="nochords"><span>${c.song.body.trim() ? 'This song has lyrics but no chords yet.' : 'This song has no words or chords yet.'}</span><button data-go="edit-${c.song.id}">Add chords</button></p>` : '') + note + M.parse(c.song.body).map(s => `<section data-l="${esc(s.label)}" class="${/^chorus|^refrain|^coro\b|^(final|last) chorus/i.test(s.label) ? 'cho' : ''}">${s.label ? `<h3>${esc(s.label)}</h3>` : ''}${s.lines.map(l => lineHtml(l, fn)).join('')}</section>`).join(''))
     + (c.song.copyright || c.song.ccli ? `<p class="cr">${esc([c.song.copyright, c.song.ccli && 'CCLI ' + c.song.ccli].filter(Boolean).join(' · '))}</p>` : '');
   $('v-key').textContent = $('s-key').textContent = c.key; $('v-capo').textContent = c.capo || 'None'; $('s-capo').textContent = c.capo ? 'Capo ' + c.capo : 'No capo'; metro.show();
-  $('changed').hidden = !c.changed;
+  applyFit(); $('changed').hidden = !c.changed;
   $('changed').firstElementChild.textContent = `Changed on this device only. Saved as ${c.base.key}${c.base.capo ? ', capo ' + c.base.capo : ', no capo'}.`;
   document.querySelector('[data-act="capo-"]').disabled = c.capo <= 0; document.querySelector('[data-act="capo+"]').disabled = c.capo >= 11;
 }
@@ -328,17 +332,29 @@ $('sheet').addEventListener('click', e => { if (e.target === $('sheet')) closeSh
 function displaySheet() {
   const seg = (k, opts) => `<div class="seg">${opts.map(([v, t]) => `<button data-pref="${k}" data-v="${v}" aria-pressed="${String(prefs[k]) === String(v)}">${t}</button>`).join('')}</div>`;
   sheet('Display', '', `<div><b>Chords</b>${seg('mode', [['shapes', 'Capo shapes'], ['concert', 'Concert key'], ['numbers', 'Numbers']])}</div>
-  ${current()?.song.ink ? `<div><b>Handwriting</b>${seg('hand', [[true, 'Show'], [false, 'Hide']])}</div>` : ''}<div><b>Text size</b>${$('chart')?.classList.contains('hand') ? '<p class="mute">Your handwriting page always fills the screen width. Size and columns apply when handwriting is hidden.</p>' : ''}<div class="seg"><button data-act="size-">Smaller</button><button data-act="size+">Larger</button><button data-act="fit">Fit on one screen</button></div></div>
+  ${current()?.song.ink ? `<div><b>Handwriting</b>${seg('hand', [[true, 'Show'], [false, 'Hide']])}</div>` : ''}<div><b>Text size: <span id="d-size"></span></b>${$('chart')?.classList.contains('hand') ? '<p class="mute">Your handwriting page always fills the screen width. Size and columns apply when handwriting is hidden.</p>' : ''}<div class="seg"><button data-act="size-">Smaller</button><button data-act="size+">Larger</button><button data-act="sizenormal">Normal</button></div><button id="d-fit" data-act="fit" aria-pressed="false">Fit on one screen</button><p class="mute">Fit changes only this song. Your text size stays the same for the rest.</p></div>
   <div><b>Columns</b>${seg('cols', [[1, 'One'], [2, 'Two']])}</div><div><b>Background</b>${seg('page', [['white', 'White, black words'], ['dark', 'Dark for stage'], ['auto', 'Match device']])}</div>
-  <label>Scroll speed<input id="speed" type="range" min="1" max="20" value="${prefs.speed}"></label>`);
+  <label>Scroll speed<input id="speed" type="range" min="1" max="20" value="${prefs.speed}"></label>`); sizeLabel();
+}
+const fitted = () => { const c = current(); return !!c && !!prefs.fits[c.song.id] && !$('chart')?.classList.contains('hand'); };
+// Shrinks or grows this one song to fill the screen. Says false, and leaves the normal size, when it can't fit.
+function applyFit() {
+  const ch = $('chart'), sc = $('scroller'); if (!ch || !fitted()) return false;
+  ch.classList.add('fit');
+  for (let s = 44; s >= 11; s--) { ch.style.setProperty('--size', s + 'px'); if (sc.scrollHeight <= sc.clientHeight + 1 && ch.scrollWidth <= ch.clientWidth + 1) return true; }
+  ch.classList.remove('fit'); ch.style.setProperty('--size', prefs.size + 'px'); return false;
 }
 function fit() {
-  const ch = $('chart'), sc = $('scroller'); if (ch.classList.contains('hand')) return toast('Handwriting pages always fill the width of the screen.');
-  ch.classList.add('fit'); let s = 40;
-  for (; s > 10; s--) { ch.style.setProperty('--size', s + 'px'); if (sc.scrollHeight <= sc.clientHeight + 1 && ch.scrollWidth <= ch.clientWidth + 1) break; }
-  const fits = sc.scrollHeight <= sc.clientHeight + 1; prefs.size = fits ? s : 12; savePrefs(); renderChart(); sc.scrollTop = 0;
-  if (fits) $('chart').classList.add('fit'); else toast('This song is too long for one screen, even at the smallest size. Try two columns.');
+  const id = current().song.id; if ($('chart').classList.contains('hand')) return toast('Handwriting pages always fill the width of the screen.');
+  if (prefs.fits[id]) { delete prefs.fits[id]; toast('Back to your normal text size.'); }
+  else { prefs.fits[id] = 1; if (!applyFit()) { delete prefs.fits[id]; toast('This song is too long for one screen, even at the smallest size. Try two columns.'); } }
+  savePrefs(); renderChart(); $('scroller').scrollTop = 0;
 }
+function resize(n) {
+  if (fitted()) delete prefs.fits[current().song.id]; else prefs.size = Math.min(44, Math.max(12, n)); // from a fitted song, the first tap returns to the normal size
+  savePrefs(); renderChart(); sizeLabel();
+}
+function sizeLabel() { if (!$('d-size')) return; $('d-size').textContent = fitted() ? 'Fitted to the screen' : prefs.size; $('d-fit').textContent = fitted() ? 'Turn off fit' : 'Fit on one screen'; $('d-fit').setAttribute('aria-pressed', fitted()); }
 function metroSheet() {
   const c = current(), b = Math.round(metro.bpm), known = !metro.ear || metro.heard;
   sheet('Metronome', '', `<div class="row"><button data-act="bpm-" aria-label="Slower">−</button><strong class="grow" id="m-bpm" style="font-size:32px;text-align:center">${b} bpm</strong><button data-act="bpm+" aria-label="Faster">+</button></div>
@@ -573,7 +589,7 @@ const act = {
     if (ok) { delete ov[c.ctx]; store.set('ov', ov); renderChart(); toast(`Saved in ${key}${capo ? ', capo ' + capo : ''}.`); }
   },
   scroll: () => auto ? stopScroll() : startScroll(), metro: metroSheet, display: displaySheet, fit() { closeSheet(); fit(); },
-  'size-'() { prefs.size = Math.max(12, prefs.size - 1); savePrefs(); renderChart(); }, 'size+'() { prefs.size = Math.min(44, prefs.size + 1); savePrefs(); renderChart(); },
+  'size-'() { resize(prefs.size - 2); }, 'size+'() { resize(prefs.size + 2); }, sizenormal() { delete prefs.fits[current().song.id]; prefs.size = 18; savePrefs(); renderChart(); sizeLabel(); },
   'bpm-': () => metro.set(metro.bpm - 1), 'bpm+': () => metro.set(metro.bpm + 1),
   metrogo() { if (metro.on) { metro.stop(); $('m-go').textContent = 'Start'; } else { metro.start(); closeSheet(); } }, metrostop: () => metro.stop(),
   tap() { const n = performance.now(), t = metro.taps; if (n - t[t.length - 1] > 2000) t.length = 0; t.push(n); if (t.length > 8) t.shift(); if (t.length > 1) { metro.set(60000 * (t.length - 1) / (n - t[0])); metro.tapped = metro.id; } },
