@@ -30,16 +30,21 @@ js = swap((app / 'app.js').read_text(), [
     return;
   }
 """),
-    ("let added = 0, same = 0; const bad = [], jobs = [];", "let added = 0, same = 0, whole = false; const bad = [], jobs = [], pages = [];"),
-    ("!inks.has(x.id) && !(await db.doc('ink/' + x.id).get()).exists) { const { id, ...d } = x; await write('ink/' + id, 'set', d); }", "!(await db.has('ink/' + x.id))) { const { id, ...d } = x; pages.push(['ink/' + id, d]); }\n        whole = true;"),
+    ("let added = 0, same = 0; const bad = [], jobs = [];", "let added = 0, same = 0, other = 0, whole = false; const bad = [], jobs = [], pages = [];"),
+    ("!inks.has(x.id) && !(await db.doc('ink/' + x.id).get()).exists) { const { id, ...d } = x; await write('ink/' + id, 'set', d); }", """!(await db.has('ink/' + x.id))) { const { id, ...d } = x; pages.push(['ink/' + id, d]); }
+        // Handwriting for songs already here is never swapped in by itself; a different page goes to that song's earlier versions.
+        const has = new Set((j.songs || []).map(x => x.id).filter(id => songs.has(id))), fresh = new Set(pages.map(p => p[0].slice(4)));
+        for (const x of j.old || []) if (/^[a-z0-9]+$/.test(x.id) && Array.isArray(x.list) && !has.has(x.id) && !songs.has(x.id)) pages.push(['inkold/' + x.id, { list: x.list }]);
+        for (const x of j.songs || []) if (has.has(x.id) && x.ink && fresh.has(x.ink) && x.ink !== songs.get(x.id).ink) { const d = pages.find(p => p[0] === 'ink/' + x.ink)?.[1]; if (seen(d)) { pages.push(['inkold/' + x.id, keepOld(await earlier(x.id), d)]); other++; } }
+        whole = true;"""),
     ("  for (const [kind, id, x] of jobs) { if (jobs.length > 3)", """  if (whole) {
     toast('Saving your songs on this device…'); ZamarLocal.protect();
     const n = k => jobs.filter(j => j[0] === k).length, many = (x, w) => x ? `${x} ${w}${x === 1 ? '' : 's'}` : '', fresh = !songs.size;
     try { await db.bulk([...pages, ...jobs.map(([kind, id, { id: _, _hay, ...x }]) => [kind + '/' + id, kind === 'songs' ? { ...blank(), ...x, title: String(x.title || 'Untitled'), body: String(x.body || '') } : { ...x, name: String(x.name || 'Setlist'), items: Array.isArray(x.items) ? x.items : [] }])]); }
     catch (e) { return toast('Nothing was added. ' + why(e).replace(/^Not saved\\. /, '')); }
     if (fresh) ZamarLocal.backed();
-    const got = [many(n('songs'), 'song'), many(n('sets'), 'setlist'), pages.length && many(pages.length, 'handwriting page')].filter(Boolean);
-    go('songs'); return sheet(got.length ? 'Your songs are on this device' : 'Nothing new to add', '', `<p>${got.length ? 'Added ' + got.join(', ') + '.' : 'Everything in that file is already here.'}${same ? ` ${same} already here were left as they are.` : ''}${bad.length ? ' Couldn’t read ' + esc(bad.join(', ')) + '.' : ''}</p>`);
+    const got = [many(n('songs'), 'song'), many(n('sets'), 'setlist'), many(pages.filter(p => p[0].startsWith('ink/')).length - other, 'handwriting page')].filter(Boolean);
+    go('songs'); return sheet(got.length ? 'Your songs are on this device' : other ? 'Different handwriting found' : 'Nothing new to add', '', `<p>${got.length ? 'Added ' + got.join(', ') + '.' : other ? '' : 'Everything in that file is already here.'}${same ? ` ${same} already here were left as they are.` : ''}${other ? ` The file has different handwriting for ${many(other, 'song')} you already have. Yours was not changed. To see the other, open the song, tap the three dots, then Earlier handwriting.` : ''}${bad.length ? ' Couldn’t read ' + esc(bad.join(', ')) + '.' : ''}</p>`);
   }
   for (const [kind, id, x] of jobs) { if (jobs.length > 3)"""),
     ("  if (!dl) return copy(data, 'Backup copied. Paste it into a file ending in .json to keep it.');\n", """  $('toast').hidden = true; const name = `zamar-${today()}.json`;

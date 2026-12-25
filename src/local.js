@@ -41,7 +41,7 @@
       load().then(() => { subs.push(send); send(); }, bad);
     }
   });
-  const keep = p => !p.startsWith('ink/'); // handwriting is read when needed, not held in memory
+  const keep = p => !p.startsWith('ink'); // handwriting and its earlier versions are read when needed, not held in memory
   const plain = d => JSON.parse(JSON.stringify(d));
   const db = {
     collection: c => query(c, []),
@@ -51,11 +51,12 @@
       async delete() { await tx('readwrite', s => { s.delete(p); }); if (mem.delete(p)) tell(); }
     }),
     // Everything in one step: either all of it is saved or none of it.
-    async bulk(list) {
+    async bulk(list, quiet) { // quiet: the page already shows it (each pen stroke)
       list = list.map(([p, d]) => [p, plain(d)]);
       await tx('readwrite', s => { for (const [p, d] of list) s.put(d, p); });
+      for (const [p, d] of list) if (keep(p)) mem.set(p, d); if (quiet) return;
       const got = new Set(await tx('readonly', s => s.getAllKeys())); if (!list.every(([p]) => got.has(p))) throw fail('unavailable');
-      for (const [p, d] of list) if (keep(p)) mem.set(p, d); tell();
+      tell();
     },
     async has(p) { return (await tx('readonly', s => s.count(p))) > 0; }
   };

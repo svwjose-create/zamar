@@ -166,7 +166,7 @@ function mountSong(c) {
     <div id="flash" hidden></div>
     <div id="scroller" class="scrolls" tabindex="0" aria-label="Chord chart"><div id="chart"></div></div>
     <div id="changed" hidden><span></span><button data-act="resetkc">Reset</button><button class="solid" data-act="savekc">${p ? 'Save to setlist' : 'Save to song'}</button></div>
-    <div id="dock">      <div id="play"><button id="b-scroll" data-act="scroll" aria-pressed="false">Scroll</button><button id="b-metro" data-act="metro"><span id="v-bpm"></span></button><button data-act="display">Display</button></div></div>`;
+    <div id="dock">      <div id="play"><button id="b-scroll" data-act="scroll" aria-pressed="false">Scroll</button><button id="b-metro" data-act="metro"><span id="v-bpm"></span></button><button data-act="display">Display</button><button data-act="write">Write</button></div><div id="pens" role="toolbar" aria-label="Writing tools" hidden></div></div>`;
   if (metro.id !== c.ctx) { if (!metro.ear) metro.stop(); metro.id = c.ctx; metro.bpm = c.song.tempo || 80; metro.shift = 0; metro.heard = false; metro.ear?.tracker.reset(c.song.tempo || 0); }
   metro.beats = parseInt(c.song.time, 10) || 4;
   metro.draw();
@@ -176,7 +176,7 @@ function mountSong(c) {
     sc.addEventListener('scroll', () => { if (!auto) moved = performance.now(); });
     sc.addEventListener('click', e => {
       const now = performance.now(), b = sc.getBoundingClientRect(), x = (e.clientX - b.left) / b.width, d = x > .7 ? 1 : x < .3 ? -1 : 0;
-      if (!d || !e.detail || e.target.closest('button,a') || String(getSelection()) || now - born < 400 || now - moved < 250) return;
+      if (pen || !d || !e.detail || e.target.closest('button,a') || String(getSelection()) || now - born < 400 || now - moved < 250) return;
       if (d > 0 ? nx : route.n) { $('toast').hidden = true; step(d); } else toast(d > 0 ? 'This is the last song.' : 'This is the first song.');
     });
     if (!store.get('taphint', false)) { store.set('taphint', true); toast('Tap the right side of the song for the next one, or the left side to go back.'); }
@@ -200,13 +200,118 @@ function inkBar(c) {
   return `<div class="inkbar">${on && !have ? `<span>${bad ? 'Your handwriting for this song didn’t open. It is still saved.' : 'Opening your handwriting…'}</span>${bad ? '<button data-act="inkretry">Try again</button>' : ''}` : `<button data-act="hand">${on ? 'Hide handwriting' : 'Show handwriting'}</button>`}</div>`;
 }
 const fitWatch = new ResizeObserver(() => applyFit()); // turning the iPad, or the metronome bar opening, refits the song
+// ---------- writing by hand ----------
+// One finished stroke is one save. What was there before a writing session is kept too, so nothing is ever only in one place.
+let pen = null;
+const PENS = [['FF0000', 'Red pen', 'var(--pen)'], ['0000FF', 'Blue pen', 'var(--pen2)'], ['000000', 'Black pen', 'var(--ink)'], ['FFE60080', 'Highlighter', '#ffe600']];
+prefs.pen = { tool: 'FF0000', big: false, finger: true, ...prefs.pen };
+const seen = d => (d?.ink || []).some(s => !s.off && s.k !== 2);
+function startWrite() {
+  const c = current(); if (!c || !canSave()) return; const s = c.song; let id = s.ink, doc = id && inks.get(id);
+  if (id && !doc) { inkBad.delete(id); getInk(id); return toast('Your handwriting for this song is still opening. Try again in a moment.'); }
+  const was = doc || null, body = s.body.replace(/\s+$/, '').split('\n');
+  if (doc) doc = Ink.settle(doc, s.body);
+  else { const head = [s.title, s.artist, 'Key: ' + (s.key || s.typed || ''), ''].filter((x, i) => x || i === 3); doc = { page: [...head, ...body], head: head.length, top: 39, left: 54, own: 1, ink: [] }; }
+  id = newId(); // each session writes a new page, so the stored one from before is never written over
+  if (prefs.pen.tool === 'rub') prefs.pen.tool = prefs.pen.ink || 'FF0000'; // never start with the eraser in hand
+  stopScroll(); openKC(false); prefs.hand = true; savePrefs();
+  pen = { song: s.id, id, doc, was, at: hashOf(route), undo: [], redo: [], first: true, touched: false };
+  penBar(); renderChart();
+  const ch = $('chart'); for (const [n, f] of penEvents) ch.addEventListener(n, f, { passive: false });
+  if (!store.get('penhint', false)) { store.set('penhint', true); toast('Write anywhere on the page. Every stroke is saved as you go. Scroll with two fingers.'); }
+}
+function penBar() {
+  if (!$('pens')) return; $('play').hidden = !!pen; $('pens').hidden = !pen; if (!pen) return; const P = prefs.pen;
+  $('pens').innerHTML = PENS.map(([c, name, css]) => `<button data-pen="${c}" aria-pressed="${P.tool === c}" aria-label="${name}" title="${name}"><i class="${c.length > 6 ? 'hl' : ''}" style="background:${css}"></i></button>`).join('')
+    + `<button data-pen="rub" aria-pressed="${P.tool === 'rub'}">Eraser</button><button data-act="pensize">${P.big ? 'Thick' : 'Thin'}</button><button data-act="undo" ${pen.undo.length ? '' : 'disabled'}>Undo</button><button data-act="redo" ${pen.redo.length ? '' : 'disabled'}>Redo</button><button data-act="finger">${P.finger ? 'Finger writes' : 'Pencil only'}</button><span id="pensaved" role="status"></span><button class="done" data-act="endwrite">Done</button>`;
+  penSaved();
+}
+function penSaved() { if ($('pensaved') && pen) $('pensaved').textContent = pen.unsaved ? 'Not saved yet' : pen.busy ? 'Saving…' : pen.touched ? 'Saved' : ''; }
+function penChange(ink) {
+  if (!songs.has(pen.song)) return;
+  pen.doc = { ...pen.doc, ink }; pen.touched = true; inks.set(pen.id, pen.doc);
+  songs.set(pen.song, { ...songs.get(pen.song), ink: pen.id, updated: Date.now() }); savePen(pen);
+}
+async function earlier(id) { return (await db.doc('inkold/' + id).get()).data()?.list || []; }
+const keepOld = (list, doc) => { const l = [...list, { at: Date.now(), doc }]; return { list: l.length > 10 ? [l[0], ...l.slice(-9)] : l }; }; // the first one ever is never dropped
+function savePen(p) {
+  p.dirty = true; if (p.busy) return p.busy;
+  return p.busy = (async () => {
+    for (let tries = 0; p.dirty; ) {
+      p.dirty = false; if (pen === p) penSaved();
+      try {
+        const { id, _hay, ...song } = songs.get(p.song), list = [['ink/' + p.id, p.doc], ['songs/' + p.song, song]];
+        if (p.first && seen(p.was)) list.push(['inkold/' + p.song, keepOld(await earlier(p.song), p.was)]);
+        await db.bulk(list, true); p.first = false; p.unsaved = false; tries = 0;
+      } catch (e) { p.unsaved = true; if (pen === p) penSaved(); if (++tries === 1) toast(why(e).replace('Not saved.', 'Your last strokes are not saved yet.')); if (tries < 6) { p.dirty = true; await new Promise(r => setTimeout(r, 800 * tries)); } }
+    }
+  })().finally(() => { p.busy = null; if (pen === p) penSaved(); });
+}
+async function endWrite(leaving) {
+  const p = pen; if (!p) return; liftPen(); if (p.unsaved) savePen(p); if (!leaving) { await p.busy; if (p.unsaved) return toast('Your last strokes are not saved yet. Keep Zamar open and tap Done again.'); if (pen !== p) return; }
+  pen = null; const ch = $('chart'), y = $('scroller')?.scrollTop || 0; if (ch) for (const [n, f] of penEvents) ch.removeEventListener(n, f);
+  if (p.touched && !seen(p.doc)) { await p.busy; const s = songs.get(p.song); if (s?.ink === p.id) await put('songs', p.song, { ...s, ink: '' }, true); }
+  if (leaving) return; mounted = ''; render(); if ($('scroller')) $('scroller').scrollTop = y;
+}
+function undoPen(from, to) { liftPen(); if (!pen[from].length) return; pen[to].push(pen.doc.ink); penChange(pen[from].pop()); renderChart(); penBar(); }
+// ---- the pencil or finger itself
+let live = null, two = null;
+const place = e => { const v = document.querySelector('#chart svg.sheet'), b = v.getBoundingClientRect(), q = v.viewBox.baseVal, m = 3; return [Math.min(q.x + q.width - m, Math.max(q.x + m, q.x + (e.clientX - b.left) * q.width / b.width)), Math.min(q.y + q.height - m, Math.max(q.y + m, q.y + (e.clientY - b.top) * q.height / b.height))]; };
+const mine = e => e.pointerType !== 'touch' || prefs.pen.finger;
+function penDown(e) {
+  if (!pen || e.button > 0 || !e.target.closest('svg.sheet')) return;
+  if (e.pointerType === 'pen' && prefs.pen.finger && !store.get('pencil', false)) { store.set('pencil', true); prefs.pen.finger = false; savePrefs(); penBar(); toast('Pencil found, so your finger now scrolls. Tap “Pencil only” to write with a finger too.'); }
+  if (!mine(e) || live) return; e.preventDefault();
+  const v = document.querySelector('#chart svg.sheet'), p = place(e), T = prefs.pen.tool, big = prefs.pen.big; try { v.setPointerCapture(e.pointerId); } catch { }
+  live = { id: e.pointerId, pts: [p], was: pen.doc.ink, ink: pen.doc.ink };
+  if (T === 'rub') { live.r = big ? 14 : 6; live.el = document.createElementNS(v.namespaceURI, 'circle'); live.el.setAttribute('r', live.r); live.el.setAttribute('class', 'rub'); v.append(live.el); rubTo(p, p); }
+  else { live.s = { c: T, w: T.length > 6 ? (big ? 20 : 13) : big ? 4 : 2.2, k: T.length > 6 ? 1 : 0, d: '' }; live.el = document.createElementNS(v.namespaceURI, 'path'); live.el.setAttribute('stroke', PENS.find(x => x[0] === T)?.[2] || 'var(--pen)'); live.el.setAttribute('stroke-width', live.s.w); if (T.length > 6) live.el.setAttribute('opacity', .5); v.querySelector('.pen').append(live.el); live.el.setAttribute('d', Ink.curve(live.pts)); }
+}
+function rubTo(a, b) {
+  live.el.setAttribute('cx', b[0]); live.el.setAttribute('cy', b[1]);
+  live.ink = live.ink.map((s, i) => { if (!s || s.off || s.k === 2) return s; const n = Ink.rub(s, a, b, live.r); if (n !== s) { const el = document.querySelector(`#chart .pen [data-i="${i}"]`); if (n) el?.setAttribute('d', n.d); else el?.remove(); live.hit = true; } return n; });
+}
+function penMove(e) {
+  if (!live || e.pointerId !== live.id) return; e.preventDefault();
+  for (const q of e.getCoalescedEvents?.().length ? e.getCoalescedEvents() : [e]) { const p = place(q), l = live.pts.at(-1); if (Math.hypot(p[0] - l[0], p[1] - l[1]) < .7) continue; live.pts.push(p); if (live.r) rubTo(l, p); }
+  if (live.s) live.el.setAttribute('d', Ink.curve(live.pts));
+}
+function penUp(e) { if (live && (!e || e.pointerId === live.id)) liftPen(); }
+// Ends the stroke in hand and keeps it. An interrupted stroke is kept as well.
+function liftPen() {
+  const l = live; if (!l || !pen) { live = null; return; } live = null;
+  if (l.r) { l.el.remove(); if (!l.hit) return; }
+  const ink = l.s ? [...l.was, { ...l.s, d: Ink.curve(l.pts) }] : l.ink.filter(Boolean);
+  pen.undo.push(l.was); if (pen.undo.length > 200) pen.undo.shift(); pen.redo = []; penChange(ink);
+  if (l.s) l.el.setAttribute('data-i', ink.length - 1); else renderChart(); penBar();
+}
+function dropLive() { if (!live) return; const l = live; live = null; l.el.remove(); if (l.hit) renderChart(); }
+// Two fingers scroll while a finger writes. The Pencil never scrolls, and a resting hand can't move the page mid-stroke.
+function penTouch(e) {
+  if (!pen) return; const t = [...e.touches];
+  if (prefs.pen.finger && t.length >= 2) { const y = (t[0].clientY + t[1].clientY) / 2; if (e.type === 'touchstart' || two === null) { if (live && live.pts.length < 12) dropLive(); else liftPen(); two = y; } else { $('scroller').scrollTop += two - y; two = y; } e.preventDefault(); return; }
+  two = null; if (prefs.pen.finger && e.target.closest('svg.sheet') || live || [...e.changedTouches].some(x => x.touchType === 'stylus')) { if (e.cancelable && e.target.closest('svg.sheet')) e.preventDefault(); }
+}
+const penEvents = [['pointerdown', penDown], ['pointermove', penMove], ['pointerup', penUp], ['pointercancel', penUp], ['touchstart', penTouch], ['touchmove', penTouch]];
+addEventListener('pagehide', () => liftPen()); document.addEventListener('visibilitychange', () => { if (document.hidden) liftPen(); });
+// ---- earlier versions
+async function oldInk() {
+  const c = current(), list = await earlier(c.song.id).catch(() => []);
+  sheet('Earlier handwriting', c.song.title, list.length ? `<p class="mute">Choose one to bring back. What’s on the song now is kept in this list too.</p><div class="pick">${list.map((x, i) => `<button data-oldink="${i}"><span>${i ? 'Before changes on' : 'The first version, before'}<br><small>${esc(new Date(x.at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }))}</small></span></button>`).reverse().join('')}</div>` : '<p>Nothing here yet. Each time you change the handwriting on a song, the version from before is kept here.</p>');
+}
+async function bringBack(i) {
+  const s = current().song, list = await earlier(s.id), pick = list[i]?.doc; if (!pick) return; const cur = s.ink && inks.get(s.ink); if (s.ink && !cur) return toast('Your handwriting for this song is still opening. Try again in a moment.');
+  const id = newId(), { id: _, _hay, ...song } = s, out = [['ink/' + id, pick], ['songs/' + s.id, { ...song, ink: id, updated: Date.now() }]]; if (seen(cur)) out.push(['inkold/' + s.id, keepOld(list, cur)]);
+  try { inks.set(id, pick); await db.bulk(out); prefs.hand = true; savePrefs(); closeSheet(); toast('That handwriting is back.'); } catch (e) { toast(why(e)); }
+}
+
 function renderChart() {
   const c = current(); if (!c || !$('chart')) return;
   const fn = shown(c), ch = $('chart');
   ch.style.setProperty('--size', prefs.size + 'px'); if (c.song.ink) getInk(c.song.ink); c.set?.items.forEach(x => { const k = songs.get(x.sid)?.ink; if (k) getInk(k); });
-  const sheetOf = inkOn(c) && inks.get(c.song.ink), note = c.song.notes ? `<section data-l=""><div class="sticky">${esc(c.song.notes)}</div></section>` : '';
-  ch.className = sheetOf ? 'hand' : prefs.cols === 2 ? 'two' : '';
-  ch.innerHTML = inkBar(c) + (sheetOf ? note + Ink.page(sheetOf, c.song.body, ch => M.isChord(ch) ? fn(ch) : ch, prefs.mode === 'shapes' && c.capo ? `${c.key} (capo ${c.capo}, play ${c.shape})` : c.key) : (!M.chordsOf(c.song.body).length ? `<p class="nochords"><span>${c.song.body.trim() ? 'This song has lyrics but no chords yet.' : 'This song has no words or chords yet.'}</span><button data-go="edit-${c.song.id}">Add chords</button></p>` : '') + note + M.parse(c.song.body).map(s => `<section data-l="${esc(s.label)}" class="${/^chorus|^refrain|^coro\b|^(final|last) chorus/i.test(s.label) ? 'cho' : ''}">${s.label ? `<h3>${esc(s.label)}</h3>` : ''}${s.lines.map(l => lineHtml(l, fn)).join('')}</section>`).join(''))
+  const writing = pen?.song === c.song.id, sheetOf = writing ? pen.doc : inkOn(c) && inks.get(c.song.ink), note = c.song.notes ? `<section data-l=""><div class="sticky">${esc(c.song.notes)}</div></section>` : '';
+  ch.className = sheetOf ? writing ? 'hand writing' + (prefs.pen.finger ? ' finger' : '') : 'hand' : prefs.cols === 2 ? 'two' : '';
+  ch.innerHTML = (writing ? '' : inkBar(c)) + (sheetOf ? note + Ink.page(sheetOf, c.song.body, ch => M.isChord(ch) ? fn(ch) : ch, prefs.mode === 'shapes' && c.capo ? `${c.key} (capo ${c.capo}, play ${c.shape})` : c.key, writing) : (!M.chordsOf(c.song.body).length ? `<p class="nochords"><span>${c.song.body.trim() ? 'This song has lyrics but no chords yet.' : 'This song has no words or chords yet.'}</span><button data-go="edit-${c.song.id}">Add chords</button></p>` : '') + note + M.parse(c.song.body).map(s => `<section data-l="${esc(s.label)}" class="${/^chorus|^refrain|^coro\b|^(final|last) chorus/i.test(s.label) ? 'cho' : ''}">${s.label ? `<h3>${esc(s.label)}</h3>` : ''}${s.lines.map(l => lineHtml(l, fn)).join('')}</section>`).join(''))
     + (c.song.copyright || c.song.ccli ? `<p class="cr">${esc([c.song.copyright, c.song.ccli && 'CCLI ' + c.song.ccli].filter(Boolean).join(' · '))}</p>` : '');
   $('v-key').textContent = $('s-key').textContent = c.key; $('v-capo').textContent = c.capo || 'None'; $('s-capo').textContent = c.capo ? 'Capo ' + c.capo : 'No capo'; metro.show();
   applyFit(); $('changed').hidden = !c.changed;
@@ -312,13 +417,14 @@ let bulk = false, lastR = 0;
 function render() {
   if (bulk && Date.now() - lastR < 2000) return; lastR = Date.now();
   let r = route; const c = current(), st = ['set', 'play'].includes(r.v) && sets.get(r.id);
-  paintPage();
+  paintPage(); if (pen && pen.at !== hashOf(r)) endWrite(true);
   document.body.classList.toggle('stage', prefs.stage && !!c);
   const firstRun = !songs.size && loaded.songs && r.v === 'songs';
   document.body.classList.toggle('inmain', !['songs', 'sets'].includes(r.v) || firstRun);
   renderList();
   let want = r.v + (r.id || '') + (r.n ?? '');
   if (r.v === 'new' || r.v === 'edit' && (songs.has(r.id) || draft?.id === r.id)) { if (mounted !== want) { mounted = want; mountEdit(); } return; }
+  if (pen) return; // never redraw under the pencil
   if (c) { // rebuild only when this song or setlist changed
     const sig = want + (c.song.updated || 0) + (c.set?.updated || 0) + (c.set ? songs.get(c.set.items[r.n + 1]?.sid)?.title : '');
     if (mounted !== sig) { const same = mounted.startsWith(want), y = $('scroller')?.scrollTop; stopScroll(); mounted = sig; mountSong(c); renderChart(); if (same && y) $('scroller').scrollTop = y; }
@@ -463,13 +569,17 @@ const metro = {
 async function importFiles(files) {
   if (!canSave()) return;
   if (!loaded.songs) { toast('Your songbook is still opening. Try again in a moment.'); return; }
-  let added = 0, same = 0, whole = false; const bad = [], jobs = [], pages = [];
+  let added = 0, same = 0, other = 0, whole = false; const bad = [], jobs = [], pages = [];
   for (const f of files) {
     try {
       const text = await f.text();
       if (/\.json$/i.test(f.name)) {
         const j = JSON.parse(text); if (j.app !== 'worship-songbook') throw 0;
         for (const x of j.ink || []) if (/^[a-z0-9]+$/.test(x.id) && Array.isArray(x.ink) && !(await db.has('ink/' + x.id))) { const { id, ...d } = x; pages.push(['ink/' + id, d]); }
+        // Handwriting for songs already here is never swapped in by itself; a different page goes to that song's earlier versions.
+        const has = new Set((j.songs || []).map(x => x.id).filter(id => songs.has(id))), fresh = new Set(pages.map(p => p[0].slice(4)));
+        for (const x of j.old || []) if (/^[a-z0-9]+$/.test(x.id) && Array.isArray(x.list) && !has.has(x.id) && !songs.has(x.id)) pages.push(['inkold/' + x.id, { list: x.list }]);
+        for (const x of j.songs || []) if (has.has(x.id) && x.ink && fresh.has(x.ink) && x.ink !== songs.get(x.id).ink) { const d = pages.find(p => p[0] === 'ink/' + x.ink)?.[1]; if (seen(d)) { pages.push(['inkold/' + x.id, keepOld(await earlier(x.id), d)]); other++; } }
         whole = true;
         for (const [kind, map] of [['songs', songs], ['sets', sets]]) for (const x of j[kind] || []) { if (!/^[a-z0-9]+$/.test(x.id)) continue; if (map.has(x.id)) same++; else jobs.push([kind, x.id, x]); }
       } else {
@@ -485,14 +595,15 @@ async function importFiles(files) {
     try { await db.bulk([...pages, ...jobs.map(([kind, id, { id: _, _hay, ...x }]) => [kind + '/' + id, kind === 'songs' ? { ...blank(), ...x, title: String(x.title || 'Untitled'), body: String(x.body || '') } : { ...x, name: String(x.name || 'Setlist'), items: Array.isArray(x.items) ? x.items : [] }])]); }
     catch (e) { return toast('Nothing was added. ' + why(e).replace(/^Not saved\. /, '')); }
     if (fresh) ZamarLocal.backed();
-    const got = [many(n('songs'), 'song'), many(n('sets'), 'setlist'), pages.length && many(pages.length, 'handwriting page')].filter(Boolean);
-    go('songs'); return sheet(got.length ? 'Your songs are on this device' : 'Nothing new to add', '', `<p>${got.length ? 'Added ' + got.join(', ') + '.' : 'Everything in that file is already here.'}${same ? ` ${same} already here were left as they are.` : ''}${bad.length ? ' Couldn’t read ' + esc(bad.join(', ')) + '.' : ''}</p>`);
+    const got = [many(n('songs'), 'song'), many(n('sets'), 'setlist'), many(pages.filter(p => p[0].startsWith('ink/')).length - other, 'handwriting page')].filter(Boolean);
+    go('songs'); return sheet(got.length ? 'Your songs are on this device' : other ? 'Different handwriting found' : 'Nothing new to add', '', `<p>${got.length ? 'Added ' + got.join(', ') + '.' : other ? '' : 'Everything in that file is already here.'}${same ? ` ${same} already here were left as they are.` : ''}${other ? ` The file has different handwriting for ${many(other, 'song')} you already have. Yours was not changed. To see the other, open the song, tap the three dots, then Earlier handwriting.` : ''}${bad.length ? ' Couldn’t read ' + esc(bad.join(', ')) + '.' : ''}</p>`);
   }
   for (const [kind, id, x] of jobs) { if (jobs.length > 3) toast(`Adding ${added + 1} of ${jobs.length}…`); if (!await put(kind, id, x, true)) { toast(`Stopped after ${added} of ${jobs.length}. The rest were not saved. Import the files again to finish.`); return; } added++; }
   go('songs'); toast([`Added ${added}.`, same && `${same} already here.`, bad.length && `Couldn’t read ${bad.slice(0, 3).join(', ')}${bad.length > 3 ? ' and ' + (bad.length - 3) + ' more' : ''}.`].filter(Boolean).join(' '));
 }
 const strip = ({ _hay, ...x }) => x;
 async function backup() {
+  if (pen) { await endWrite(); if (pen) return; }
   // A backup without the handwriting would be a trap, so it is all there or there is no file.
   const need = [...new Set([...songs.values()].map(s => s.ink).filter(Boolean))], ink = [];
   if (need.length) {
@@ -502,7 +613,8 @@ async function backup() {
     }
     for (const k of need) { const d = inks.get(k); if (!d) return toast('No backup was made, because some handwriting could not be read. Close Zamar, open it again and retry.'); ink.push({ ...d, id: k }); }
   }
-  const data = JSON.stringify({ app: 'worship-songbook', version: 1, songs: [...songs.values()].map(strip), sets: [...sets.values()], ink });
+  let old = []; try { old = (await Promise.all([...songs.keys()].map(async id => ({ id, list: await earlier(id) })))).filter(x => x.list.length); } catch { return toast('No backup was made, because some earlier handwriting could not be read. Close Zamar, open it again and retry.'); }
+  const data = JSON.stringify({ app: 'worship-songbook', version: 1, songs: [...songs.values()].map(strip), sets: [...sets.values()], ink, old });
   if (!songs.size) return toast('There are no songs to back up yet.');
   $('toast').hidden = true; const name = `zamar-${today()}.json`;
   sheet('Your backup is ready', '', `<p>${songs.size} songs, ${sets.size} setlists and ${ink.length} handwriting pages. Choose <b>Save to Files</b>, then a folder such as iCloud Drive or Dropbox, so you have it if anything happens to this iPad.</p><div class="row"><button class="solid" id="b-save">Save backup</button></div>`);
@@ -613,9 +725,11 @@ const act = {
   listen() { closeSheet(); metro.listen(); }, half: () => metro.set(metro.bpm / 2), double: () => metro.set(metro.bpm * 2), one: () => metro.one(),
   async savetempo() { const c = current(), b = Math.round(metro.bpm); closeSheet(); if (await put('songs', c.song.id, { ...songs.get(c.song.id), tempo: b })) toast(`Saved. This song is now ${b} bpm.`); },
   kc() { openKC($('kcmenu').hidden); },
+  write: startWrite, endwrite() { endWrite(); }, undo() { undoPen('undo', 'redo'); }, redo() { undoPen('redo', 'undo'); }, pensize() { prefs.pen.big = !prefs.pen.big; savePrefs(); penBar(); }, oldink: oldInk,
+  finger() { prefs.pen.finger = !prefs.pen.finger; store.set('pencil', true); savePrefs(); renderChart(); penBar(); },
   hand() { prefs.hand = prefs.hand === false; savePrefs(); renderChart(); $('scroller').scrollTop = 0; }, inkretry() { const k = current().song.ink; inkBad.delete(k); getInk(k); renderChart(); },
   stage() { prefs.stage = !prefs.stage; savePrefs(); render(); },
-  more() { const c = current(); sheet(c.song.title, c.song.artist, `<div class="pick"><button data-go="edit-${c.song.id}">Edit song</button><button data-act="addto">Add to a setlist</button><button data-act="copychart">Copy chart in this key</button>${c.set ? '' : '<button data-act="dupsong">Duplicate song</button><button data-act="delsong">Delete song</button>'}</div>`); },
+  more() { const c = current(); sheet(c.song.title, c.song.artist, `<div class="pick"><button data-go="edit-${c.song.id}">Edit song</button><button data-act="addto">Add to a setlist</button><button data-act="oldink">Earlier handwriting</button><button data-act="copychart">Copy chart in this key</button>${c.set ? '' : '<button data-act="dupsong">Duplicate song</button><button data-act="delsong">Delete song</button>'}</div>`); },
   copychart() { const c = current(), sh = prefs.mode === 'concert' ? c.key : c.shape; closeSheet(); copy(M.toText(c.song, shown(c), [c.song.title, c.song.artist, prefs.mode === 'numbers' ? 'Numbers' : 'Key: ' + sh + (sh !== c.key ? ` (capo ${c.capo}, sounds in ${c.key})` : ''), c.song.tempo && 'Tempo: ' + c.song.tempo].filter(Boolean).join('\n')), 'Chart copied.'); },
   async dupsong() { const c = current(), id = newId(); closeSheet(); if (await put('songs', id, { ...strip(c.song), title: c.song.title + ' (copy)' })) go('song-' + id); },
   delsong() { closeSheet(); del('songs', route.id); },
@@ -636,7 +750,7 @@ document.addEventListener('click', async e => {
   const b = e.target.closest('button'); if (!b || b.disabled) return; const d = b.dataset;
   if (d.go) { closeSheet(); go(d.go); }
   else if (d.act) act[d.act]?.();
-  else if (d.jump) jumpTo(d.jump);
+  else if (d.jump) jumpTo(d.jump); else if (d.pen) { prefs.pen.tool = d.pen; if (d.pen !== 'rub') prefs.pen.ink = d.pen; savePrefs(); penBar(); } else if (d.oldink) bringBack(+d.oldink);
   else if (d.key) { closeSheet(); setKC(d.key, current().capo); }
   else if (d.capo) { closeSheet(); setKC(current().key, +d.capo); }
   else if (d.mv) moveItem(d.uid, +d.mv);
