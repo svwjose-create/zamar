@@ -110,6 +110,13 @@ function ctxOf(song, item, ctx) {
   const key = ok(o.key) || base.key, capo = o.capo ?? base.capo;
   return { song, ctx, base, key, capo, shape: M.shapeKey(key, capo), changed: key !== base.key || capo !== base.capo };
 }
+function openKC(on) { if (!$('kcmenu')) return; $('kcmenu').hidden = !on; $('b-kc').setAttribute('aria-expanded', on); }
+// A tap anywhere else closes the key and capo menu; on the song itself that tap does nothing more, so it can't turn the page.
+document.addEventListener('click', e => {
+  if (!$('kcmenu') || $('kcmenu').hidden || e.target.closest('#kcmenu,#b-kc,#sheet')) return;
+  openKC(false); if (e.target.closest('#scroller') && !e.target.closest('button,a')) e.stopPropagation();
+}, true);
+addEventListener('keydown', e => { if (e.key === 'Escape' && $('kcmenu') && !$('kcmenu').hidden && !$('sheet').open) { openKC(false); $('b-kc').focus(); } });
 function setKC(key, capo) {
   const c = current(); if (!c) return;
   if (key === c.base.key && capo === c.base.capo) delete ov[c.ctx]; else ov[c.ctx] = { key, capo };
@@ -146,17 +153,18 @@ function mountSong(c) {
   $('main').innerHTML = `<div class="top">
     <button class="icon bare ${p ? '' : 'narrow'}" data-go="${p ? 'set-' + c.set.id : 'songs'}" aria-label="${p ? 'Back to setlist' : 'Back to songs'}">${ico(I.back)}</button>
     <div><h2>${esc(c.song.title)}</h2><p>${p ? `${route.n + 1} of ${n}${nx ? ' · Next: ' + esc(songs.get(nx.sid)?.title || nx.title) : ' · Last song'}` : esc([c.song.artist, c.song.tempo && c.song.tempo + ' bpm', c.song.time].filter(Boolean).join(' · '))}</p></div>
+    <button id="b-kc" data-act="kc" aria-expanded="false" aria-controls="kcmenu" title="Change key or capo"><span><strong id="s-key"></strong><small id="s-capo"></small></span>${ico(I.down)}</button>
     ${p ? `<button class="icon" data-act="prev" aria-label="Previous song" ${route.n ? '' : 'disabled'}>${ico(I.prev)}</button><button class="icon" data-act="next" aria-label="Next song" ${nx ? '' : 'disabled'}>${ico(I.next)}</button>` : '<button class="wide" data-act="addto">Add to setlist</button>'}
     <button class="icon bare wide" data-act="stage" aria-label="Show or hide the song list" title="Show or hide the song list">${ico(I.wide)}</button>
     <button class="icon bare" data-act="more" aria-label="Song options">${ico(I.more)}</button></div>
+    <div id="kcwrap"><div id="kcmenu" role="group" aria-label="Key and capo" hidden><div id="keys">
+      <div class="step"><button class="pm" data-act="key-" aria-label="Key down a half step">−</button><button class="val" data-act="keys"><span>Key</span><strong id="v-key"></strong></button><button class="pm" data-act="key+" aria-label="Key up a half step">+</button></div>
+      <div class="step"><button class="pm" data-act="capo-" aria-label="Capo down one fret">−</button><button class="val" data-act="capos"><span>Capo</span><strong id="v-capo"></strong></button><button class="pm" data-act="capo+" aria-label="Capo up one fret">+</button></div></div></div></div>
     ${order.length ? `<div id="order" aria-label="Song order">${order.map(o => `<button data-jump="${esc(o)}">${esc(o)}</button>`).join('')}</div>` : ''}
     <div id="flash" hidden></div>
     <div id="scroller" class="scrolls" tabindex="0" aria-label="Chord chart"><div id="chart"></div></div>
     <div id="changed" hidden><span></span><button data-act="resetkc">Reset</button><button class="solid" data-act="savekc">${p ? 'Save to setlist' : 'Save to song'}</button></div>
-    <div id="dock"><div id="keys">
-      <div class="step"><button class="pm" data-act="key-" aria-label="Key down a half step">−</button><button class="val" data-act="keys"><span>Key</span><strong id="v-key"></strong></button><button class="pm" data-act="key+" aria-label="Key up a half step">+</button></div>
-      <div class="step"><button class="pm" data-act="capo-" aria-label="Capo down one fret">−</button><button class="val" data-act="capos"><span>Capo</span><strong id="v-capo"></strong></button><button class="pm" data-act="capo+" aria-label="Capo up one fret">+</button></div></div>
-      <div id="play"><button id="b-scroll" data-act="scroll" aria-pressed="false">Scroll</button><button id="b-metro" data-act="metro"><span id="v-bpm"></span></button><button data-act="display">Display</button></div></div>`;
+    <div id="dock">      <div id="play"><button id="b-scroll" data-act="scroll" aria-pressed="false">Scroll</button><button id="b-metro" data-act="metro"><span id="v-bpm"></span></button><button data-act="display">Display</button></div></div>`;
   if (metro.id !== c.ctx) { if (!metro.ear) metro.stop(); metro.id = c.ctx; metro.bpm = c.song.tempo || 80; metro.shift = 0; metro.heard = false; metro.ear?.tracker.reset(c.song.tempo || 0); }
   metro.beats = parseInt(c.song.time, 10) || 4;
   metro.draw();
@@ -196,7 +204,7 @@ function renderChart() {
   ch.className = sheetOf ? 'hand' : prefs.cols === 2 ? 'two' : '';
   ch.innerHTML = inkBar(c) + (sheetOf ? note + Ink.page(sheetOf, c.song.body, ch => M.isChord(ch) ? fn(ch) : ch, prefs.mode === 'shapes' && c.capo ? `${c.key} (capo ${c.capo}, play ${c.shape})` : c.key) : (!M.chordsOf(c.song.body).length ? `<p class="nochords"><span>${c.song.body.trim() ? 'This song has lyrics but no chords yet.' : 'This song has no words or chords yet.'}</span><button data-go="edit-${c.song.id}">Add chords</button></p>` : '') + note + M.parse(c.song.body).map(s => `<section data-l="${esc(s.label)}" class="${/^chorus|^refrain|^coro\b|^(final|last) chorus/i.test(s.label) ? 'cho' : ''}">${s.label ? `<h3>${esc(s.label)}</h3>` : ''}${s.lines.map(l => lineHtml(l, fn)).join('')}</section>`).join(''))
     + (c.song.copyright || c.song.ccli ? `<p class="cr">${esc([c.song.copyright, c.song.ccli && 'CCLI ' + c.song.ccli].filter(Boolean).join(' · '))}</p>` : '');
-  $('v-key').textContent = c.key; $('v-capo').textContent = c.capo || 'None'; metro.show();
+  $('v-key').textContent = $('s-key').textContent = c.key; $('v-capo').textContent = c.capo || 'None'; $('s-capo').textContent = c.capo ? 'Capo ' + c.capo : 'No capo'; metro.show();
   $('changed').hidden = !c.changed;
   $('changed').firstElementChild.textContent = `Changed on this device only. Saved as ${c.base.key}${c.base.capo ? ', capo ' + c.base.capo : ', no capo'}.`;
   document.querySelector('[data-act="capo-"]').disabled = c.capo <= 0; document.querySelector('[data-act="capo+"]').disabled = c.capo >= 11;
@@ -588,6 +596,7 @@ const act = {
   tap() { const n = performance.now(), t = metro.taps; if (n - t[t.length - 1] > 2000) t.length = 0; t.push(n); if (t.length > 8) t.shift(); if (t.length > 1) { metro.set(60000 * (t.length - 1) / (n - t[0])); metro.tapped = metro.id; } },
   listen() { closeSheet(); metro.listen(); }, half: () => metro.set(metro.bpm / 2), double: () => metro.set(metro.bpm * 2), one: () => metro.one(),
   async savetempo() { const c = current(), b = Math.round(metro.bpm); closeSheet(); if (await put('songs', c.song.id, { ...songs.get(c.song.id), tempo: b })) toast(`Saved. This song is now ${b} bpm.`); },
+  kc() { openKC($('kcmenu').hidden); },
   hand() { prefs.hand = prefs.hand === false; savePrefs(); renderChart(); $('scroller').scrollTop = 0; }, inkretry() { const k = current().song.ink; inkBad.delete(k); getInk(k); renderChart(); },
   stage() { prefs.stage = !prefs.stage; savePrefs(); render(); },
   more() { const c = current(); sheet(c.song.title, c.song.artist, `<div class="pick"><button data-go="edit-${c.song.id}">Edit song</button><button data-act="addto">Add to a setlist</button><button data-act="copychart">Copy chart in this key</button>${c.set ? '' : '<button data-act="dupsong">Duplicate song</button><button data-act="delsong">Delete song</button>'}</div>`); },
