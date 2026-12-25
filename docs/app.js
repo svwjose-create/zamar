@@ -210,8 +210,8 @@ function startWrite() {
   const c = current(); if (!c || !canSave()) return; const s = c.song; let id = s.ink, doc = id && inks.get(id);
   if (id && !doc) { inkBad.delete(id); getInk(id); return toast('Your handwriting for this song is still opening. Try again in a moment.'); }
   const was = doc || null, body = s.body.replace(/\s+$/, '').split('\n');
-  if (doc) doc = Ink.settle(doc, s.body);
-  else { const head = [s.title, s.artist, 'Key: ' + (s.key || s.typed || ''), ''].filter((x, i) => x || i === 3); doc = { page: [...head, ...body], head: head.length, top: 39, left: 54, own: 1, ink: [] }; }
+  if (doc) doc = { ...Ink.settle(doc, s.body), show: doc.show || Ink.heads(doc) };
+  else { const head = [s.title, s.artist, 'Key: ' + (s.key || s.typed || ''), ''].filter((x, i) => x || i === 3); doc = { page: [...head, ...body], head: head.length, top: 39, left: 54, own: 1, show: [], ink: [] }; }
   id = newId(); // each session writes a new page, so the stored one from before is never written over
   if (['rub', 'move'].includes(prefs.pen.tool)) prefs.pen.tool = prefs.pen.ink || 'FF0000'; // never start with the eraser in hand
   stopScroll(); openKC(false); prefs.hand = true; savePrefs();
@@ -474,20 +474,22 @@ $('sheet').addEventListener('click', e => { if (e.target === $('sheet')) closeSh
 function displaySheet() {
   const seg = (k, opts) => `<div class="seg">${opts.map(([v, t]) => `<button data-pref="${k}" data-v="${v}" aria-pressed="${String(prefs[k]) === String(v)}">${t}</button>`).join('')}</div>`;
   sheet('Display', '', `<div><b>Chords</b>${seg('mode', [['shapes', 'Capo shapes'], ['concert', 'Concert key'], ['numbers', 'Numbers']])}</div>
-  ${current()?.song.ink ? `<div><b>Handwriting</b>${seg('hand', [[true, 'Show'], [false, 'Hide']])}</div>` : ''}<div><b>Text size: <span id="d-size"></span></b>${$('chart')?.classList.contains('hand') ? '<p class="mute">Your handwriting page always fills the screen width. Size and columns apply when handwriting is hidden.</p>' : ''}<div class="seg"><button data-act="size-">Smaller</button><button data-act="size+">Larger</button><button data-act="sizenormal">Normal</button></div><button id="d-fit" data-act="fit" aria-pressed="false">Fit on one screen</button><p class="mute">Fit changes only this song. Your text size stays the same for the rest.</p></div>
+  ${current()?.song.ink ? `<div><b>Handwriting</b>${seg('hand', [[true, 'Show'], [false, 'Hide']])}</div>` : ''}<div><b>Text size: <span id="d-size"></span></b>${$('chart')?.classList.contains('hand') ? '<p class="mute">With handwriting showing, words can grow until the longest line fills the screen, and the song stays in one column.</p>' : ''}<div class="seg"><button data-act="size-">Smaller</button><button data-act="size+">Larger</button><button data-act="sizenormal">Normal</button></div><button id="d-fit" data-act="fit" aria-pressed="false">Fit on one screen</button><p class="mute">Fit changes only this song. Your text size stays the same for the rest.</p></div>
   <div><b>Columns</b>${seg('cols', [[1, 'One'], [2, 'Two']])}</div><div><b>Background</b>${seg('page', [['white', 'White, black words'], ['dark', 'Dark for stage'], ['auto', 'Match device']])}</div>
   <label>Scroll speed<input id="speed" type="range" min="1" max="20" value="${prefs.speed}"></label>`); sizeLabel();
 }
-const fitted = () => { const c = current(); return !!c && !!prefs.fits[c.song.id] && !$('chart')?.classList.contains('hand'); };
+const fitted = () => { const c = current(); return !!c && !!prefs.fits[c.song.id] && !pen; };
 // Shrinks or grows this one song to fill the screen. Says false, and leaves the normal size, when it can't fit.
 function applyFit() {
-  const ch = $('chart'), sc = $('scroller'); if (!ch || !fitted()) return false;
+  const ch = $('chart'), sc = $('scroller'); if (!ch) return false;
+  const svg = ch.querySelector('svg.sheet'), set = s => { ch.style.setProperty('--size', s + 'px'); if (svg) { const p = getComputedStyle(ch); Ink.size(svg, s, pen ? 0 : ch.clientWidth - parseFloat(p.paddingLeft) - parseFloat(p.paddingRight)); } };
+  if (!fitted()) { set(prefs.size); return false; }
   ch.classList.add('fit');
-  for (let s = 44; s >= 11; s--) { ch.style.setProperty('--size', s + 'px'); if (sc.scrollHeight <= sc.clientHeight + 1 && ch.scrollWidth <= ch.clientWidth + 1) return true; }
-  ch.classList.remove('fit'); ch.style.setProperty('--size', prefs.size + 'px'); return false;
+  for (let s = 44; s >= 11; s--) { set(s); if (sc.scrollHeight <= sc.clientHeight + 1 && ch.scrollWidth <= ch.clientWidth + 1) return true; }
+  ch.classList.remove('fit'); set(prefs.size); return false;
 }
 function fit() {
-  const id = current().song.id; if ($('chart').classList.contains('hand')) return toast('Handwriting pages always fill the width of the screen.');
+  const id = current().song.id; if (pen) return;
   if (prefs.fits[id]) { delete prefs.fits[id]; toast('Back to your normal text size.'); }
   else { prefs.fits[id] = 1; if (!applyFit()) { delete prefs.fits[id]; toast('This song is too long for one screen, even at the smallest size. Try two columns.'); } }
   savePrefs(); renderChart(); $('scroller').scrollTop = 0;

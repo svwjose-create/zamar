@@ -1,11 +1,18 @@
 // Handwriting from OnSong. It was drawn over OnSong's own page (a Letter sheet, 612 points wide), so the page is
 // rebuilt here line for line and the pen strokes go back on top. Chords still follow the key and capo.
+// It is dressed like every other song (font, labels, shaded chorus), but each word starts exactly where it always did.
 const Ink = (() => {
-  const LH = 16, TITLE = 23, font = 'Helvetica,Arial,"Liberation Sans",sans-serif';
+  const LH = 16, TITLE = 23, TEXT = 13.5, font = 'Helvetica,Arial,"Liberation Sans",sans-serif';
   let ctx;
   const width = (t, bold) => { ctx ||= document.createElement('canvas').getContext('2d'); ctx.font = (bold ? 'bold 20px ' : '14px ') + font; return ctx.measureText(t).width; };
   const esc = s => String(s).replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
   const isMeta = l => /^\s*(key|tempo|time)\s*:/i.test(l), isLabel = l => /:\s*$/.test(l) && !l.includes('[');
+  const labelOf = l => { if (isLabel(l)) return l.trim().replace(/:$/, ''); if (l.length > 60) return ''; const p = Music.parse(l); return p.length === 1 && !p[0].lines.length ? p[0].label : ''; };
+  // Lines above the song (title, artist, key) are already in the bar on top. They stay on the page only where there is writing on them.
+  function heads(d) {
+    const pts = d.ink.map((s, i) => shown(d.ink, i)).filter(Boolean).flatMap(s => steps(s).runs.flat());
+    return layout(d.page, d).slice(0, d.head).flatMap((r, i) => { const w = width(r.line.trimEnd(), r.title); return r.line.trim() && pts.some(([x, y]) => x > d.left - 3 && x < d.left + w + 3 && y > r.y + 1 && y < r.y + r.h) ? [i] : []; });
+  }
   // One row per printed line; a line with chords over words takes two, and OnSong wraps only what runs off the page.
   function rows(line, limit, own) {
     const parts = isMeta(line) ? [line] : line.split(/(\[[^\]]*\])/), segs = []; let x = 0, chords = false, words = false;
@@ -37,28 +44,37 @@ const Ink = (() => {
     return { now, is, low, drop };
   }
   function page(d, body, fn, key, writing) {
-    const { is, low, drop } = moved(d, body);
-    let text = '', open = false;
-    const t = (x, y, s, cls) => `<text x="${(d.left + x).toFixed(1)}" y="${(y + 13).toFixed(1)}"${cls ? ` class="${cls}"` : ''}>${esc(s)}</text>`;
+    const { is, low, drop } = moved(d, body), show = d.show || heads(d);
+    let text = '', shade = '', open = false, cho = null, right = d.left, low0 = Infinity;
+    const t = (x, y, s, cls) => { right = Math.max(right, d.left + x + width(s) * 1.06); return `<text x="${(d.left + x).toFixed(1)}" y="${(y + 13).toFixed(1)}"${cls ? ` class="${cls}"` : ''}>${esc(s)}</text>`; };
+    const endCho = () => { if (cho) shade += `<rect class="cho" x="${d.left - 9}" y="${cho[0] - 5}" width="600" height="${cho[1] - cho[0] + 12}" rx="7"/>`; cho = null; };
     is.forEach((r, i) => {
-      if (r.title) { text += `<text x="${d.left}" y="${r.y + 18}" class="t">${esc(r.line)}</text>`; return; }
-      if (!r.line.trim()) return;
-      if (isLabel(r.line)) { text += `${open ? '</g>' : ''}<g data-l="${esc(r.line.trim().replace(/:$/, ''))}">`; open = true; }
-      const own = i < d.head && /^\s*key\s*:/i.test(r.line);
+      if (!r.line.trim() || i < d.head && !show.includes(i)) return;
+      low0 = Math.min(low0, r.y);
+      if (r.title) { right = Math.max(right, d.left + width(r.line, true) * 1.06); text += `<text x="${d.left}" y="${r.y + 18}" class="t">${esc(r.line)}</text>`; return; }
+      const label = i < d.head ? '' : labelOf(r.line);
+      if (label) {
+        endCho(); if (/^chorus|^refrain|^coro\b|^(final|last) chorus/i.test(label)) cho = [r.y, 0];
+        text += `${open ? '</g>' : ''}<g data-l="${esc(label)}">` + t(0, r.y, label, 'h'); open = true;
+      }
+      if (cho) cho[1] = r.y + r.h; if (label) return;
+      const own = i < d.head && /^\s*key\s*:/i.test(r.line), tab = d.own && /\|.*-{3}|-{3}.*\|/.test(r.line);
       r.rows.forEach((row, k) => {
-        let last = -9; const y = r.y + k * r.step * LH;
-        for (const s of row.segs) if (s.c !== undefined) { const c = fn(s.c), x = Math.max(s.x - row.from, last + 3); text += t(x, y, c, 'c'); last = x + width(c); }
-          else if (s.t.trim()) text += t(s.x - row.from, y + (r.step - 1) * LH, own ? 'Key: ' + key : s.t, isLabel(r.line) ? 'h' : d.own && /\|.*-{3}|-{3}.*\|/.test(r.line) ? 'tab' : '');
+        let last = -9, word = null; const y = r.y + k * r.step * LH, words = [];
+        for (const s of row.segs) if (s.c !== undefined) { const c = fn(s.c), x = Math.max(s.x - row.from, last + 3); text += t(x, y, c, Music.isChord(s.c) ? 'c' : 'c said'); last = x + width(c) * 1.08; }
+          else if (own || tab) { if (s.t.trim()) text += t(s.x - row.from, y + (r.step - 1) * LH, own ? 'Key: ' + key : s.t, tab ? 'tab' : ''); }
+          else { let at = s.x - row.from; for (const w of s.t.match(/\s+|\S+/g) || []) { if (!w.trim()) word = null; else if (word) word.t += w; else words.push(word = { x: at, t: w }); at += width(w); } } // a word split by a chord is put back together
+        for (const w of words) text += t(w.x, y + (r.step - 1) * LH, w.t);
       });
     });
-    if (open) text += '</g>';
-    let ink = '', wide = 612, tall = (is.at(-1)?.y || 0) + 60, m = 0, first = d.top; const id = 'e' + Math.random().toString(36).slice(2, 8);
+    endCho(); if (open) text += '</g>';
+    let ink = '', wide = writing ? 612 : right, near = d.left, tall = (is.at(-1)?.y || 0) + 60, m = 0, first = Math.min(low0, d.top + 900); const id = 'e' + Math.random().toString(36).slice(2, 8);
     const col = c => ({ '0000FF': 'var(--pen2)', FFFFFF: 'var(--bg)', '000000': 'var(--ink)' })[c.slice(0, 6)] || (c.startsWith('FF0000') ? 'var(--pen)' : /^[0-9A-F]{6}/i.test(c) ? '#' + c.slice(0, 6) : 'var(--pen)');
     const draw = [];
     for (const [i, s] of d.ink.entries()) {
       if (s.off || !/^[MLQ\d .\-]*$/.test(s.d)) continue;
       const v = (s.d.match(/-?[\d.]+/g) || []).map(Number); if (!v.length) continue;
-      let lo = Infinity, hi = -Infinity; for (let i = 0; i < v.length; i += 2) { if (s.k !== 2) wide = Math.max(wide, v[i] + 6); lo = Math.min(lo, v[i + 1]); hi = Math.max(hi, v[i + 1]); }
+      let lo = Infinity, hi = -Infinity; for (let i = 0; i < v.length; i += 2) { if (s.k !== 2) wide = Math.max(wide, v[i] + 6), near = Math.min(near, v[i] - 6); lo = Math.min(lo, v[i + 1]); hi = Math.max(hi, v[i + 1]); }
       const dy = (lo + hi) / 2 >= low ? drop : 0; if (s.k !== 2) tall = Math.max(tall, hi + dy + 20), first = Math.min(first, lo + dy);
       draw.push({ k: s.k, p: `<path${s.k === 2 ? '' : ` data-i="${i}"`} d="${s.d}" stroke-width="${+s.w || 2}"${dy ? ` transform="translate(0 ${dy})"` : ''}`, c: s.c });
     }
@@ -69,7 +85,8 @@ const Ink = (() => {
       if (ink) { const q = id + m++; ink = `<mask id="${q}" maskUnits="userSpaceOnUse" x="-50" y="-50" width="900" height="${Math.ceil(tall) + 3000}"><rect x="-50" y="-50" width="900" height="${Math.ceil(tall) + 3000}" fill="#fff"/>${cut}</mask><g mask="url(#${q})">${ink}</g>`; }
     }
     first = Math.floor(first) - 6; if (writing) { first = Math.min(first, 0); tall += 160; } // room to write above and below
-    return `<svg class="sheet" viewBox="0 ${first} ${Math.ceil(wide)} ${Math.ceil(tall) - first}" role="img" aria-label="This song with your handwriting"><g class="words">${text}</g><g class="pen">${ink}</g></svg>`;
+    near = writing ? 0 : Math.floor(near);
+    return `<svg class="sheet" viewBox="${near} ${first} ${Math.ceil(wide) - near} ${Math.ceil(tall) - first}" role="img" aria-label="This song with your handwriting">${shade}<g class="words">${text}</g><g class="pen">${ink}</g></svg>`;
   }
   // ---- writing
   const n1 = v => String(+v.toFixed(1)), at = ([x, y]) => n1(x) + ' ' + n1(y);
@@ -130,5 +147,10 @@ const Ink = (() => {
     const inside = ([x, y]) => { let c = false; for (let i = 0, j = loop.length - 1; i < loop.length; j = i++) { const [a, b] = loop[i], [d, e] = loop[j]; if (b > y !== e > y && x < (d - a) * (y - b) / (e - b) + a) c = !c; } return c; };
     return ink.map((s, i) => i).filter(i => { const s = shown(ink, i); if (!s) return false; const pts = steps(s).runs.flat(); return pts.filter(inside).length > pts.length / 2; });
   }
-  return { page, settle, curve, rub, box, shift, shown, near, group, circled };
+  // Sets the page to a text size, as large as the screen's width allows, and runs the chorus shading to the edge.
+  function size(svg, px, room) {
+    svg.dataset.box ||= svg.getAttribute('viewBox'); const [x, y, w, h] = svg.dataset.box.split(' ').map(Number), units = Math.max(w, room * TEXT / px);
+    svg.setAttribute('viewBox', `${x} ${y} ${+units.toFixed(1)} ${h}`); svg.querySelectorAll('rect.cho').forEach(r => r.setAttribute('width', x + units + 9 - r.getAttribute('x')));
+  }
+  return { page, size, heads, settle, curve, rub, box, shift, shown, near, group, circled };
 })();

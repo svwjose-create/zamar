@@ -155,10 +155,10 @@ body.inmain #side{display:none}body:not(.inmain) #main{display:none}
 
 .sticky{display:inline-block;max-width:34em;background:#f5f5a0;color:#1d1a00;font-size:max(16px,.85em);line-height:1.4;padding:.6em .8em;border-radius:3px;box-shadow:0 2px 6px #0003;white-space:pre-line}
 .inkbar{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;font-size:15px;margin:0 0 12px 16px;float:right}
-#chart.hand{padding-inline:0}#chart.hand>.inkbar,#chart.hand>section{margin-inline:clamp(16px,3vw,40px)}#chart.hand .sheet{clear:both}
-.sheet{display:block;width:100%;max-width:1100px;margin:0 auto;height:auto}
-.sheet text{white-space:pre;fill:var(--ink);font:14px Helvetica,Arial,"Liberation Sans",sans-serif}
-.sheet text.t{font-weight:700;font-size:20px}.sheet text.h{font-weight:700}.sheet text.c{fill:var(--chord)}
+#chart.writing{padding-inline:0}#chart.writing>section{margin-inline:clamp(16px,3vw,40px)}#chart.hand .sheet{clear:both}
+.sheet{display:block;width:100%;height:auto;overflow:visible}#chart.writing .sheet{max-width:1100px;margin:0 auto}
+.sheet text{white-space:pre;fill:var(--ink);font-size:13.5px}
+.sheet text.t{font-weight:700;font-size:20px}.sheet text.h{font-weight:750;font-size:11px;fill:var(--mute)}.sheet text.c{fill:var(--chord);font-weight:750}.sheet text.said{fill:var(--mute);font-weight:500}.sheet .cho{fill:var(--tint)}
 .pen path{fill:none;stroke-linecap:round;stroke-linejoin:round}
 
 #b-kc{flex:none;display:flex;align-items:center;gap:6px;padding:0 8px 0 14px;min-height:46px;background:var(--tint);text-align:center}
