@@ -599,6 +599,16 @@ const metro = {
 };
 
 // ---------- import and backup ----------
+// A tempo file ({ songId: [bpm, time] }) fills in songs that have no tempo and touches nothing else.
+async function addTempos(list) {
+  const out = []; let kept = 0;
+  for (const [id, [b, t]] of Object.entries(list || {})) {
+    const s = songs.get(id); if (!s || !(b >= 30 && b <= 260)) continue; if (+s.tempo) { kept++; continue; }
+    const { id: _, _hay, ...song } = s; out.push(['songs/' + id, { ...song, tempo: Math.round(b), time: t && (!s.time || s.time === '4/4') ? t : s.time, updated: Date.now() }]);
+  }
+  if (out.length) try { if (db.bulk) await db.bulk(out); else for (const [p, d] of out) await write(p, 'set', d); } catch (e) { return toast('The tempos were not added. ' + why(e).replace(/^Not saved\. /, '')); }
+  go('songs'); sheet(out.length ? 'Tempos added' : 'No tempos to add', '', `<p>${out.length ? `${out.length} ${out.length === 1 ? 'song now has a tempo' : 'songs now have a tempo'}. ` : ''}${kept ? `${kept} already had one and ${kept === 1 ? 'was' : 'were'} left alone. ` : ''}Nothing else was changed.</p><div class="row"><button class="solid" data-act="close">Done</button></div>`);
+}
 async function importFiles(files) {
   if (!canSave()) return;
   if (!loaded.songs) { toast('Your songbook is still opening. Try again in a moment.'); return; }
@@ -607,7 +617,7 @@ async function importFiles(files) {
     try {
       const text = await f.text();
       if (/\.json$/i.test(f.name)) {
-        const j = JSON.parse(text); if (j.app !== 'worship-songbook') throw 0;
+        const j = JSON.parse(text); if (j.app === 'zamar-tempos') return addTempos(j.tempos); if (j.app !== 'worship-songbook') throw 0;
         for (const x of j.ink || []) if (/^[a-z0-9]+$/.test(x.id) && Array.isArray(x.ink) && !inks.has(x.id) && !(await db.doc('ink/' + x.id).get()).exists) { const { id, ...d } = x; await write('ink/' + id, 'set', d); }
         for (const [kind, map] of [['songs', songs], ['sets', sets]]) for (const x of j[kind] || []) { if (!/^[a-z0-9]+$/.test(x.id)) continue; if (map.has(x.id)) same++; else jobs.push([kind, x.id, x]); }
       } else {
