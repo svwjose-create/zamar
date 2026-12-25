@@ -4,7 +4,7 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const store = { get(k, d) { try { return JSON.parse(localStorage.getItem('wsb.' + k)) ?? d; } catch { return d; } }, set(k, v) { try { localStorage.setItem('wsb.' + k, JSON.stringify(v)); } catch { } } };
 const newId = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), n => 'abcdefghijklmnopqrstuvwxyz234567'[n % 32]).join('');
 const ico = d => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg>`;
-const I = { undo: 'M9 14L4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3', redo: 'M15 14l5-5-5-5M20 9H10a6 6 0 0 0 0 12h3', back: 'M15 5l-7 7 7 7', prev: 'M15 5l-7 7 7 7', next: 'M9 5l7 7-7 7', up: 'M6 15l6-6 6 6', down: 'M6 9l6 6 6-6', x: 'M6 6l12 12M18 6L6 18', wide: 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5', more: 'M5 12h.01M12 12h.01M19 12h.01' };
+const I = { play: 'M8 5v14l11-7z', stop: 'M7 7h10v10H7z', undo: 'M9 14L4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3', redo: 'M15 14l5-5-5-5M20 9H10a6 6 0 0 0 0 12h3', back: 'M15 5l-7 7 7 7', prev: 'M15 5l-7 7 7 7', next: 'M9 5l7 7-7 7', up: 'M6 15l6-6 6 6', down: 'M6 9l6 6 6-6', x: 'M6 6l12 12M18 6L6 18', wide: 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5', more: 'M5 12h.01M12 12h.01M19 12h.01' };
 
 const prefs = Object.assign({ size: 18, cols: 1, mode: 'shapes', speed: 5, sort: 'title', dark: false, stage: false, click: true, hand: true }, store.get('prefs', {}));
 if (!prefs.page) prefs.page = prefs.dark ? 'dark' : 'auto'; // was a dark on/off switch before
@@ -166,8 +166,8 @@ function mountSong(c) {
     <div id="flash" hidden></div>
     <div id="scroller" class="scrolls" tabindex="0" aria-label="Chord chart"><div id="chart"></div></div>
     <div id="changed" hidden><span></span><button data-act="resetkc">Reset</button><button class="solid" data-act="savekc">${p ? 'Save to setlist' : 'Save to song'}</button></div>
-    <div id="dock">      <div id="play"><button id="b-scroll" data-act="scroll" aria-pressed="false">Scroll</button><button id="b-metro" data-act="metro"><span id="v-bpm"></span></button><button data-act="display">Display</button><button data-act="write">Write</button></div><div id="pens" role="toolbar" aria-label="Writing tools" hidden></div></div>`;
-  if (metro.id !== c.ctx) { if (!metro.ear) metro.stop(); metro.id = c.ctx; metro.bpm = c.song.tempo || 80; metro.shift = 0; metro.heard = false; metro.ear?.tracker.reset(c.song.tempo || 0); }
+    <div id="dock">      <div id="play"><button id="b-scroll" data-act="scroll" aria-pressed="false">Scroll</button><span class="duo"><button id="b-metro" data-act="metrogo" aria-pressed="false"><i></i><span id="v-bpm"></span></button><button id="b-tempo" data-act="metro" aria-label="Tempo and metronome settings" title="Tempo and metronome settings">${ico(I.down)}</button></span><button data-act="display">Display</button><button data-act="write">Write</button></div><div id="pens" role="toolbar" aria-label="Writing tools" hidden></div></div>`;
+  if (metro.id !== c.ctx) { if (!metro.ear) metro.stop(); metro.id = c.ctx; metro.mine = ''; metro.bpm = c.song.tempo || 80; metro.shift = 0; metro.heard = false; metro.ear?.tracker.reset(c.song.tempo || 0); }
   metro.beats = parseInt(c.song.time, 10) || 4;
   metro.draw();
   if (p) {
@@ -498,7 +498,7 @@ function resize(n) {
 }
 function sizeLabel() { if (!$('d-size')) return; $('d-size').textContent = fitted() ? 'Fitted to the screen' : prefs.size; $('d-fit').textContent = fitted() ? 'Turn off fit' : 'Fit on one screen'; $('d-fit').setAttribute('aria-pressed', fitted()); }
 function metroSheet() {
-  const c = current(), b = Math.round(metro.bpm), known = !metro.ear || metro.heard;
+  const c = current(), b = Math.round(metro.bpm), known = !metro.ear || metro.heard || metro.known();
   sheet('Metronome', '', `<div class="row"><button data-act="bpm-" aria-label="Slower">−</button><strong class="grow" id="m-bpm" style="font-size:32px;text-align:center">${b} bpm</strong><button data-act="bpm+" aria-label="Faster">+</button></div>
   <div class="seg"><button class="solid" id="m-go" data-act="metrogo">${metro.on ? 'Stop' : 'Start'}</button><button data-act="tap">Tap tempo</button></div>
   ${metro.ear ? `<div class="seg"><button data-act="half">Half speed</button><button data-act="double">Double speed</button></div><p class="mute">Listening. If the beat is wrong, tap the tempo a few times. The click is off so the microphone doesn’t hear it.</p>`
@@ -527,49 +527,56 @@ function page(d) {
 function step(d) { const n = route.n + d; if (route.v === 'play' && n >= 0 && n < sets.get(route.id).items.length) go(`play-${route.id}-${n}`); }
 const metro = {
   on: false, bpm: 80, beats: 4, id: '', ac: null, taps: [],
+  // One tap: always from the song's own tempo, unless it was set by hand since the song was opened.
+  begin() {
+    const t = current()?.song.tempo; if (this.mine !== this.id) this.bpm = t || 80; this.start(); if (prefs.follow) return this.listen();
+    if (!this.known()) toast('This song has no saved tempo, so it’s starting at 80. Tap the arrow next to the tempo to set it.');
+  },
+  known() { return this.mine === this.id || !!current()?.song.tempo; },
   start() { try { this.ac ||= new (window.AudioContext || webkitAudioContext)(); this.ac.resume(); } catch { this.ac = null; } this.on = true; this.run_id = (this.run_id || 0) + 1; this.n = this.shift = 0; this.cur = -1; this.draw(); keepAwake(true); this.next = performance.now() + 60; this.t = setInterval(() => this.run(), 25); },
   stop() { if (!this.on) return; this.on = false; clearInterval(this.t); this.deaf(); this.draw(); if (!auto) keepAwake(false); },
   // The beat banner: the whole bar lights on every beat, in yellow on beat 1.
   draw() {
     const f = $('flash'); if (!f) return;
-    f.hidden = !this.on; f.className = ''; $('b-metro').setAttribute('aria-pressed', this.on);
-    f.innerHTML = this.on ? `<button id="beats" data-act="one" aria-label="Make this beat 1">${Array.from({ length: this.beats }, (x, i) => `<b>${i + 1}</b>`).join('')}</button>${this.ear ? '<div id="hear"><strong id="f-bpm"></strong><small id="f-state"></small></div>' : ''}<button data-act="metrostop">Stop</button>` : '';
+    f.hidden = !this.on; f.className = ''; $('b-metro').setAttribute('aria-pressed', this.on); $('b-metro').setAttribute('aria-label', this.on ? 'Stop metronome' : 'Start metronome'); $('b-metro').firstChild.innerHTML = ico(this.on ? I.stop : I.play);
+    f.innerHTML = this.on ? `<button id="beats" data-act="one" aria-label="Make this beat 1">${Array.from({ length: this.beats }, (x, i) => `<b>${i + 1}</b>`).join('')}</button><button id="hear" data-act="hear" aria-pressed="${!!this.ear}" title="Listen to the band and follow its tempo">${this.ear ? '<strong id="f-bpm"></strong><small id="f-state"></small>' : 'Listen'}</button><button data-act="metrostop">Stop</button>` : '';
     this.show();
   },
   show() {
     if (!(Math.abs(this.seen - this.bpm) < .8)) this.seen = Math.round(this.bpm); // no flicker between two numbers
-    const b = this.seen + ' bpm'; if ($('m-bpm')) $('m-bpm').textContent = b; if ($('v-bpm')) $('v-bpm').textContent = b;
-    if ($('f-bpm')) { $('f-bpm').textContent = this.heard ? this.seen : '…'; $('f-state').textContent = !this.heard ? 'Listening' : this.ear.tracker.sure > .15 ? 'Following' : 'Holding'; }
+    const b = this.seen + ' bpm'; if ($('m-bpm')) $('m-bpm').textContent = b; if ($('v-bpm')) $('v-bpm').textContent = this.on || this.known() ? b : 'No tempo';
+    if ($('f-bpm')) { $('f-bpm').textContent = this.heard || this.known() ? this.seen : '…'; $('f-state').textContent = !this.heard ? 'Listening' : this.ear.tracker.sure > .15 ? 'Following' : 'Holding'; }
   },
   // ---- listening: the microphone's sound is measured on this device and never kept
   async listen() {
-    const id = this.id; let s;
+    if (this.ear || this.asking) return; const id = this.id; let s; this.asking = true;
     if (!navigator.mediaDevices?.getUserMedia) return toast('The microphone isn’t available here. Check that Zamar may use it in Settings.');
     store.set('micask', Date.now());
     try { s = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } }); }
     catch (e) {
+      this.asking = false; prefs.follow = false; savePrefs();
       setTimeout(() => store.set('micask', 0), 4000);
-      return toast(e.name === 'NotFoundError' ? 'No microphone was found.' : 'The microphone isn’t available. If you just allowed it, tap Listen and follow again.');
+      return toast(e.name === 'NotFoundError' ? 'No microphone was found.' : 'The microphone isn’t available. If you just allowed it, tap Listen again.');
     }
-    store.set('micask', 0);
+    store.set('micask', 0); this.asking = false;
     const quit = () => s.getTracks().forEach(t => t.stop());
-    if (this.id !== id || !current()) return quit();
+    if (!this.on || this.id !== id || !current()) return quit();
     try {
       const C = window.AudioContext || webkitAudioContext, ctx = new C(), src = ctx.createMediaStreamSource(s), node = ctx.createScriptProcessor(1024, 1, 1), tracker = new TempoTracker(ctx.sampleRate);
-      const hint = this.tapped === id ? this.bpm : current().song.tempo; tracker.reset(hint || 0);
+      tracker.reset(this.known() ? this.bpm : 0);
       node.onaudioprocess = e => { if (tracker.push(e.inputBuffer.getChannelData(0), performance.now())) this.follow(); };
       src.connect(node); node.connect(ctx.destination); ctx.resume();
-      this.stop(); this.heard = false; this.ear = { quit, ctx, node, src, tracker };
-      s.getTracks()[0].onended = () => { if (this.ear?.quit === quit) { this.stop(); toast('The microphone was turned off, so the metronome stopped listening.'); } };
-      this.start();
-    } catch { quit(); this.deaf(); toast('Listening couldn’t start. Try again.'); }
+      this.heard = false; this.off = 0; this.ear = { quit, ctx, node, src, tracker };
+      s.getTracks()[0].onended = () => { if (this.ear?.quit === quit) { this.deaf(); this.draw(); toast('The microphone was turned off, so the metronome is keeping the last tempo.'); } };
+      prefs.follow = true; savePrefs(); this.draw(); // the beat keeps going at the song's tempo until the band is heard
+    } catch { quit(); this.deaf(); this.draw(); toast('Listening couldn’t start. Try again.'); }
   },
   deaf() { const e = this.ear; if (!e) return; this.ear = null; this.heard = false; e.node.onaudioprocess = null; e.src.disconnect(); e.node.disconnect(); e.quit(); e.ctx.close(); this.bpm = Math.round(this.bpm); },
   follow() {
     const k = this.ear?.tracker; if (!k) return;
     if (k.locked) {
       this.bpm = k.bpm; const p = 60000 / k.bpm, late = 25; let e = (k.beatAt - late - this.next) % p; if (e > p / 2) e -= p; if (e < -p / 2) e += p;
-      if (!this.heard) { this.heard = true; this.n = this.shift = 0; this.cur = -1; this.next += e; while (this.next < performance.now()) this.next += p; }
+      if (!this.heard) { this.heard = true; if (!this.known()) { this.n = this.shift = 0; this.cur = -1; } this.next += e; while (this.next < performance.now()) this.next += p; }
       else if (k.sure > .15) { this.off = Math.abs(e) > p * .25 ? (this.off || 0) + 1 : 0; if (this.off >= 4) { this.next += e; this.off = 0; } else if (!this.off) this.next += e * .3; }
     }
     this.show();
@@ -585,7 +592,7 @@ const metro = {
   },
   run() {
     const now = performance.now(); if (now - this.next > 1000) this.next = now;
-    if (this.ear && !this.heard) return;
+    if (this.ear && !this.heard && !this.known()) return;
     while (this.next < now + 100) {
       const wait = Math.max(0, this.next - now), n = this.n, one = (n - this.shift) % this.beats === 0, id = this.run_id;
       if (prefs.click && !this.ear && this.ac?.state === 'running') { const o = this.ac.createOscillator(), g = this.ac.createGain(), at = this.ac.currentTime + wait / 1000; o.frequency.value = one ? 1500 : 1000; g.gain.setValueAtTime(.35, at); g.gain.exponentialRampToValueAtTime(.001, at + .05); o.connect(g).connect(this.ac.destination); o.start(at); o.stop(at + .06); }
@@ -750,10 +757,11 @@ const act = {
   },
   scroll: () => auto ? stopScroll() : startScroll(), metro: metroSheet, display: displaySheet, fit() { closeSheet(); fit(); },
   'size-'() { resize(prefs.size - 2); }, 'size+'() { resize(prefs.size + 2); }, sizenormal() { delete prefs.fits[current().song.id]; prefs.size = 18; savePrefs(); renderChart(); sizeLabel(); },
-  'bpm-': () => metro.set(metro.bpm - 1), 'bpm+': () => metro.set(metro.bpm + 1),
-  metrogo() { if (metro.on) { metro.stop(); $('m-go').textContent = 'Start'; } else { metro.start(); closeSheet(); } }, metrostop: () => metro.stop(),
-  tap() { const n = performance.now(), t = metro.taps; if (n - t[t.length - 1] > 2000) t.length = 0; t.push(n); if (t.length > 8) t.shift(); if (t.length > 1) { metro.set(60000 * (t.length - 1) / (n - t[0])); metro.tapped = metro.id; } },
-  listen() { closeSheet(); metro.listen(); }, half: () => metro.set(metro.bpm / 2), double: () => metro.set(metro.bpm * 2), one: () => metro.one(),
+  'bpm-'() { metro.mine = metro.id; metro.set(metro.bpm - 1); }, 'bpm+'() { metro.mine = metro.id; metro.set(metro.bpm + 1); },
+  metrogo() { if (metro.on) { metro.stop(); if ($('m-go')) $('m-go').textContent = 'Start'; } else { closeSheet(); metro.begin(); } },
+  hear() { if (metro.ear) { metro.deaf(); prefs.follow = false; savePrefs(); metro.draw(); } else metro.listen(); }, metrostop: () => metro.stop(),
+  tap() { const n = performance.now(), t = metro.taps; if (n - t[t.length - 1] > 2000) t.length = 0; t.push(n); if (t.length > 8) t.shift(); if (t.length > 1) { metro.mine = metro.id; metro.set(60000 * (t.length - 1) / (n - t[0])); } },
+  listen() { closeSheet(); prefs.follow = true; if (metro.on) metro.listen(); else metro.begin(); }, half: () => metro.set(metro.bpm / 2), double: () => metro.set(metro.bpm * 2), one: () => metro.one(),
   async savetempo() { const c = current(), b = Math.round(metro.bpm); closeSheet(); if (await put('songs', c.song.id, { ...songs.get(c.song.id), tempo: b })) toast(`Saved. This song is now ${b} bpm.`); },
   kc() { openKC($('kcmenu').hidden); },
   write: startWrite, endwrite() { endWrite(); }, undo() { undoPen('undo', 'redo'); }, redo() { undoPen('redo', 'undo'); }, pensize() { prefs.pen.big = !prefs.pen.big; savePrefs(); penBar(); }, oldink: oldInk,
@@ -825,7 +833,7 @@ async function connect() {
   }, () => { clearTimeout(timer); dead = 'Your songs can’t be opened. Close Zamar and open it again.'; render(); }));
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) metro.ear?.ctx.resume(); }); addEventListener('pagehide', () => metro.stop());
-if (Date.now() - store.get('micask', 0) < 60000) { store.set('micask', 0); setTimeout(() => toast('If you allowed the microphone, open the bpm button and tap Listen and follow again.'), 1200); }
+if (Date.now() - store.get('micask', 0) < 60000) { store.set('micask', 0); setTimeout(() => toast('If you allowed the microphone, start the metronome and tap Listen again.'), 1200); }
 const start = d => { draft = d?.draft || store.get('draft', null); route = parseHash(); render(); connect(); };
 const hot = window.claude?.hot; hot?.snapshot?.(() => ({ draft })); hot?.ready ? hot.ready(start) : start(hot?.data ?? {});
 }
