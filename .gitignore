@@ -1,0 +1,5 @@
+zamar-*.json
+*.onsong
+*.zip
+*.backup
+__pycache__/

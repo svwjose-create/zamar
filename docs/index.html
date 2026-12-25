@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Zamar</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="description" content="Zamar, a chord and setlist app for worship musicians that works without internet.">
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Zamar"><meta name="theme-color" content="#5e1231">
+<link rel="manifest" href="manifest.webmanifest"><link rel="apple-touch-icon" href="icon-180.png"><link rel="icon" href="icon-192.png">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div id="app">
+  <aside id="side">
+    <header>
+      <h1>Zamar</h1>
+      <nav id="tabs">
+        <button id="tab-songs" data-go="songs">Songs</button>
+        <button id="tab-sets" data-go="sets">Setlists</button>
+      </nav>
+    </header>
+    <div id="tools-songs">
+      <input id="search" type="search" placeholder="Search title, artist, tag or lyric" aria-label="Search songs">
+      <div class="row">
+        <select id="sort" aria-label="Sort songs"><option value="title">Title A–Z</option><option value="artist">Artist A–Z</option><option value="new">Recently changed</option><option value="key">Key</option></select>
+        <select id="tag" aria-label="Filter by tag"><option value="">All tags</option></select>
+      </div>
+    </div>
+    <p id="status" role="status">Opening your songs…</p>
+    <ul id="list"></ul>
+    <footer>
+      <div id="foot-songs" class="row"><button class="solid" data-go="new">New song</button><button data-act="import">Import</button><button data-act="backup">Back up</button></div>
+      <div id="foot-sets" class="row"><button class="solid" data-act="newset">New setlist</button></div>
+      <p id="here" role="status"></p><button id="update" hidden>Update ready. Tap to restart Zamar</button>
+    </footer>
+  </aside>
+  <main id="main"></main>
+</div>
+<dialog id="sheet" aria-label="Options"></dialog>
+<div id="toast" role="status" hidden></div>
+<input id="file" type="file" multiple hidden aria-label="Song files">
+<script src="local.js"></script>
+<script src="music.js"></script>
+<script src="tempo.js"></script>
+<script src="ink.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,648 @@
+{
+const M = window.Music, $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const store = { get(k, d) { try { return JSON.parse(localStorage.getItem('wsb.' + k)) ?? d; } catch { return d; } }, set(k, v) { try { localStorage.setItem('wsb.' + k, JSON.stringify(v)); } catch { } } };
+const newId = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), n => 'abcdefghijklmnopqrstuvwxyz234567'[n % 32]).join('');
+const ico = d => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg>`;
+const I = { back: 'M15 5l-7 7 7 7', prev: 'M15 5l-7 7 7 7', next: 'M9 5l7 7-7 7', up: 'M6 15l6-6 6 6', down: 'M6 9l6 6 6-6', x: 'M6 6l12 12M18 6L6 18', wide: 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5', more: 'M5 12h.01M12 12h.01M19 12h.01' };
+
+const prefs = Object.assign({ size: 18, cols: 1, mode: 'shapes', speed: 5, sort: 'title', dark: false, stage: false, click: true, hand: true }, store.get('prefs', {}));
+if (!prefs.page) prefs.page = prefs.dark ? 'dark' : 'auto'; // was a dark on/off switch before
+const paintPage = () => { document.body.classList.toggle('darkpage', prefs.page === 'dark'); document.body.classList.toggle('whitepage', prefs.page === 'white'); };
+const savePrefs = () => store.set('prefs', prefs);
+let ov = store.get('ov', {});            // key and capo tried on this device but not saved: {context:{key,capo}}
+let db = null, dl = null, songs = new Map(), sets = new Map(), loaded = { songs: false, sets: false }, gotAny = false, slow = false, dead = '';
+let route = { v: 'songs' }, mounted = '', draft = null;
+
+// ---------- saving ----------
+const queue = {};
+function write(path, op, data) {
+  const run = async () => {
+    for (let i = 0; ; i++) {
+      try { return await (op === 'delete' ? db.doc(path).delete() : db.doc(path).set(data)); }
+      catch (e) { if (i < 4 && ['unavailable', 'resource_exhausted'].includes(e?.code)) await new Promise(r => setTimeout(r, 1200 * (i + 1) + Math.random() * 500)); else throw e; }
+    }
+  };
+  const p = (queue[path] || Promise.resolve()).catch(() => { }).then(run);
+  queue[path] = p; return p;
+}
+function why(e) {
+  return e?.code === 'invalid_argument' ? 'Not saved. You may only have permission to view this songbook, or the song is too long.'
+    : e?.code === 'quota_exceeded' ? 'Not saved. Storage is full, so remove some songs first.'
+      : 'Not saved. Check your connection and try again.';
+}
+const canSave = () => { if (db && !dead) return true; toast('Songs can’t be saved in this view. Open the page while signed in to Claude.'); return false; };
+async function put(kind, id, data, quiet) {
+  if (!canSave()) return false;
+  const map = kind === 'songs' ? songs : sets, was = map.get(id), doc = { ...data, updated: Date.now() }; delete doc.id; delete doc._hay;
+  map.set(id, { ...doc, id }); render();
+  try { await write(kind + '/' + id, 'set', doc); return true; }
+  catch (e) { was ? map.set(id, was) : map.delete(id); render(); if (!quiet) toast(why(e)); return false; }
+}
+async function del(kind, id) {
+  if (!canSave()) return;
+  const map = kind === 'songs' ? songs : sets, was = map.get(id); if (!was) return;
+  map.delete(id); go(kind);
+  try { await write(kind + '/' + id, 'delete'); toast(`Deleted “${was.title || was.name}”.`, 'Undo', () => put(kind, id, was)); }
+  catch (e) { map.set(id, was); render(); toast(why(e)); }
+}
+let toastT;
+function toast(msg, label, fn) {
+  const t = $('toast'); t.textContent = ''; t.append(Object.assign(document.createElement('span'), { textContent: msg }));
+  if (label) t.append(Object.assign(document.createElement('button'), { textContent: label, onclick() { t.hidden = true; fn(); } }));
+  t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => t.hidden = true, label ? 9000 : 4500);
+}
+async function copy(text, done) { try { await navigator.clipboard.writeText(text); toast(done); } catch { sheet('Copy this', '', `<textarea id="copybox" rows="12" readonly>${esc(text)}</textarea>`); $('copybox').select(); } }
+
+// ---------- routes ----------
+function parseHash() {
+  const h = location.hash.slice(1), m = /^(song|edit|set)-([a-z0-9]+)$/.exec(h), p = /^play-([a-z0-9]+)-(\d+)$/.exec(h);
+  return m ? { v: m[1], id: m[2] } : p ? { v: 'play', id: p[1], n: +p[2] } : { v: ['sets', 'new'].includes(h) ? h : 'songs' };
+}
+const hashOf = r => r.v === 'play' ? `play-${r.id}-${r.n}` : r.id ? `${r.v}-${r.id}` : r.v;
+function go(h) {
+  const m = '#' + h; if (location.hash !== m) location.hash = h;
+  const old = hashOf(route); route = parseHash(); if (hashOf(route) !== h) { const [v, id, n] = h.split('-'); route = { v, id, n: +n }; }
+  if (old !== hashOf(route)) { stopScroll(); mounted = ''; } render();
+}
+addEventListener('hashchange', () => { const r = parseHash(); if (hashOf(r) !== hashOf(route)) { route = r; stopScroll(); mounted = ''; closeSheet(); render(); } });
+
+// ---------- list pane ----------
+const keyLabel = (k, c) => esc(k) + (c ? `<br><small>capo ${+c}</small>` : '');
+const inSets = () => ['sets', 'set', 'play'].includes(route.v);
+const sortedSets = () => [...sets.values()].sort((a, b) => (b.date || '').localeCompare(a.date || '') || (b.updated || 0) - (a.updated || 0));
+const fmtDate = d => { const m = /^(\d{4})-(\d\d)-(\d\d)$/.exec(d || ''); return m ? new Date(+m[1], m[2] - 1, +m[3]).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }) : 'No date'; };
+const today = () => { const d = new Date(); return [d.getFullYear(), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0')].join('-'); };
+function findSongs(q, tag, sort) {
+  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+  const hay = s => s._hay ||= [s.title, s.artist, (s.tags || []).join(' '), (s.body || '').replace(/\[[^\]]*\]/g, '')].join(' ').toLowerCase();
+  const by = (f) => (a, b) => String(f(a) || '~').localeCompare(String(f(b) || '~'), undefined, { sensitivity: 'base' }) || a.title.localeCompare(b.title);
+  return [...songs.values()].filter(s => (!tag || (s.tags || []).includes(tag)) && words.every(w => hay(s).includes(w)))
+    .sort(sort === 'new' ? (a, b) => (b.updated || 0) - (a.updated || 0) : by(s => sort === 'artist' ? s.artist : sort === 'key' ? s.key : s.title));
+}
+function renderList() {
+  const S = inSets();
+  $('tab-songs').toggleAttribute('aria-current', !S); $('tab-sets').toggleAttribute('aria-current', S);
+  $('tools-songs').hidden = $('foot-songs').hidden = S; $('foot-sets').hidden = !S;
+  const tags = [...new Set([...songs.values()].flatMap(s => s.tags || []))].sort(), cur = $('tag').value;
+  $('tag').innerHTML = '<option value="">All tags</option>' + tags.map(t => `<option>${esc(t)}</option>`).join(''); if (tags.includes(cur)) $('tag').value = cur;
+  let html = '', st = '';
+  if (S) {
+    html = sortedSets().map(s => `<li><button data-go="set-${s.id}" ${route.id === s.id ? 'aria-current="true"' : ''}><b>${esc(s.name)}</b><small>${esc(fmtDate(s.date))}</small><i>${(s.items || []).length}</i></button></li>`).join('');
+    if (!sets.size && loaded.sets) st = 'No setlists yet.';
+  } else {
+    const r = findSongs($('search').value, $('tag').value, prefs.sort);
+    html = r.map(s => `<li><button data-go="song-${s.id}" ${route.id === s.id ? 'aria-current="true"' : ''}><b>${esc(s.title)}</b><small>${esc(s.artist || '')}</small><i>${keyLabel(s.key, s.capo)}</i></button></li>`).join('');
+    if (loaded.songs) st = !songs.size ? 'No songs yet.' : !r.length ? 'No songs match.' : '';
+  }
+  if (dead) st = dead; else if (!loaded.songs) st = slow ? (gotAny ? 'Can’t reach your songbook. This copy may be out of date.' : 'Can’t reach your songbook yet. Still trying.') : gotAny ? '' : 'Opening your songs…';
+  $('status').textContent = st; $('list').innerHTML = html;
+}
+
+// ---------- current song, key and capo ----------
+function current() {
+  if (route.v === 'song') { const s = songs.get(route.id); return s && ctxOf(s, null, 'song-' + s.id); }
+  if (route.v === 'play') { const st = sets.get(route.id), it = st?.items?.[route.n]; const s = it && songs.get(it.sid); return s && { ...ctxOf(s, it, 'set-' + st.id + '-' + it.uid), set: st, item: it }; }
+}
+function ctxOf(song, item, ctx) {
+  const ok = k => k && M.isMinor(k) === M.isMinor(song.typed) ? k : '';
+  const base = { key: ok(item?.key) || ok(song.key) || song.typed, capo: item?.capo ?? song.capo ?? 0 }, o = ov[ctx] || {};
+  const key = ok(o.key) || base.key, capo = o.capo ?? base.capo;
+  return { song, ctx, base, key, capo, shape: M.shapeKey(key, capo), changed: key !== base.key || capo !== base.capo };
+}
+function setKC(key, capo) {
+  const c = current(); if (!c) return;
+  if (key === c.base.key && capo === c.base.capo) delete ov[c.ctx]; else ov[c.ctx] = { key, capo };
+  store.set('ov', ov); renderChart();
+}
+const shown = c => ch => !M.isChord(ch) ? ch : prefs.mode === 'numbers' ? M.numbers(ch, c.song.typed) : M.transpose(ch, c.song.typed, prefs.mode === 'concert' ? c.key : c.shape);
+
+// ---------- chart ----------
+function lineHtml(l, fn) {
+  const ch = c => `<b${M.isChord(c) ? '' : ' class="said"'}>${esc(fn(c))}</b>`;
+  if (l.type === 'gap') return '<div class="gap"></div>';
+  if (l.type === 'tab') return `<div class="tab">${esc(l.text)}</div>`;
+  if (l.type === 'note') return `<div class="note">${esc(l.text)}</div>`;
+  if (l.type === 'chords') return `<div class="only">${l.segs.map(s => (s.c ? ch(s.c) : '') + (s.t.trim() ? esc(s.t) : '')).join('')}</div>`;
+  if (l.type === 'text') return `<div class="ln">${esc(l.segs.map(s => s.t).join(''))}</div>`;
+  let out = '', word = ''; // keep a word whole when a chord falls inside it
+  const end = () => { if (word) out += `<span class="w">${word}</span>`; word = ''; };
+  l.segs.forEach(s => {
+    const bits = s.t.match(/\s+|\S+\s*/g) || [''];
+    if (s.c && /^\s/.test(s.t)) end();
+    bits.forEach((b, i) => { word += `<span class="p">${i === 0 && s.c ? ch(s.c) : '<b></b>'}${esc(b) || '&#8203;'}</span>`; if (/\s$/.test(b)) end(); });
+  });
+  end(); return `<div class="ln">${out}</div>`;
+}
+const abbr = l => { const m = /^(pre|post)?-?\s*([a-z]+)\s*(\d*)/i.exec(l || ''); return m ? ((m[1] ? 'P' : '') + m[2][0] + m[3]).toUpperCase() : ''; };
+function orderOf(s) { const w = (s || '').trim().split(/\s+/); return (/[,;]/.test(s) ? s.split(/[,;]/) : w.every(x => /^[A-Z]{1,2}\d*$/.test(x)) ? w : [s || '']).map(x => x.trim()).filter(Boolean); }
+function jumpTo(tok) {
+  const t = tok.trim().toLowerCase(), ab = /^[a-z]{1,2}\d*$/.test(t) ? t : abbr(t).toLowerCase(), hs = [...document.querySelectorAll('#chart section,#chart [data-l]')];
+  const f = hs.find(s => s.dataset.l.toLowerCase() === t) || hs.find(s => abbr(s.dataset.l).toLowerCase() === ab) || hs.find(s => abbr(s.dataset.l).replace(/\d+$/, '').toLowerCase() === ab.replace(/\d+$/, ''));
+  if (f) f.scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion:reduce)').matches ? 'auto' : 'smooth' });
+}
+function mountSong(c) {
+  const p = route.v === 'play', n = p && c.set.items.length, nx = p && c.set.items[route.n + 1], order = orderOf(c.song.order);
+  $('main').innerHTML = `<div class="top">
+    <button class="icon bare ${p ? '' : 'narrow'}" data-go="${p ? 'set-' + c.set.id : 'songs'}" aria-label="${p ? 'Back to setlist' : 'Back to songs'}">${ico(I.back)}</button>
+    <div><h2>${esc(c.song.title)}</h2><p>${p ? `${route.n + 1} of ${n}${nx ? ' · Next: ' + esc(songs.get(nx.sid)?.title || nx.title) : ' · Last song'}` : esc([c.song.artist, c.song.tempo && c.song.tempo + ' bpm', c.song.time].filter(Boolean).join(' · '))}</p></div>
+    ${p ? `<button class="icon" data-act="prev" aria-label="Previous song" ${route.n ? '' : 'disabled'}>${ico(I.prev)}</button><button class="icon" data-act="next" aria-label="Next song" ${nx ? '' : 'disabled'}>${ico(I.next)}</button>` : '<button class="wide" data-act="addto">Add to setlist</button>'}
+    <button class="icon bare wide" data-act="stage" aria-label="Show or hide the song list" title="Show or hide the song list">${ico(I.wide)}</button>
+    <button class="icon bare" data-act="more" aria-label="Song options">${ico(I.more)}</button></div>
+    ${order.length ? `<div id="order" aria-label="Song order">${order.map(o => `<button data-jump="${esc(o)}">${esc(o)}</button>`).join('')}</div>` : ''}
+    <div id="flash" hidden></div>
+    <div id="scroller" class="scrolls" tabindex="0" aria-label="Chord chart"><div id="chart"></div></div>
+    <div id="changed" hidden><span></span><button data-act="resetkc">Reset</button><button class="solid" data-act="savekc">${p ? 'Save to setlist' : 'Save to song'}</button></div>
+    <div id="dock"><div id="keys">
+      <div class="step"><button class="pm" data-act="key-" aria-label="Key down a half step">−</button><button class="val" data-act="keys"><span>Key</span><strong id="v-key"></strong></button><button class="pm" data-act="key+" aria-label="Key up a half step">+</button></div>
+      <div class="step"><button class="pm" data-act="capo-" aria-label="Capo down one fret">−</button><button class="val" data-act="capos"><span>Capo</span><strong id="v-capo"></strong></button><button class="pm" data-act="capo+" aria-label="Capo up one fret">+</button></div></div>
+      <div id="shape" aria-live="polite"><strong></strong> <span></span></div>
+      <div id="play"><button id="b-scroll" data-act="scroll" aria-pressed="false">Scroll</button><button id="b-metro" data-act="metro"><span id="v-bpm"></span></button><button data-act="display">Display</button></div></div>`;
+  if (metro.id !== c.ctx) { if (!metro.ear) metro.stop(); metro.id = c.ctx; metro.bpm = c.song.tempo || 80; metro.shift = 0; metro.heard = false; metro.ear?.tracker.reset(c.song.tempo || 0); }
+  metro.beats = parseInt(c.song.time, 10) || 4;
+  metro.draw();
+  if (p) {
+    // Tap the right side for the next song, the left side for the one before; swipes and the middle do nothing.
+    const sc = $('scroller'), born = performance.now(); let moved = 0;
+    sc.addEventListener('scroll', () => { if (!auto) moved = performance.now(); });
+    sc.addEventListener('click', e => {
+      const now = performance.now(), b = sc.getBoundingClientRect(), x = (e.clientX - b.left) / b.width, d = x > .7 ? 1 : x < .3 ? -1 : 0;
+      if (!d || !e.detail || e.target.closest('button,a') || String(getSelection()) || now - born < 400 || now - moved < 250) return;
+      if (d > 0 ? nx : route.n) { $('toast').hidden = true; step(d); } else toast(d > 0 ? 'This is the last song.' : 'This is the first song.');
+    });
+    if (!store.get('taphint', false)) { store.set('taphint', true); toast('Tap the right side of the song for the next one, or the left side to go back.'); }
+  }
+  $('scroller').addEventListener('pointerdown', () => { if (auto) auto.hold = true; }); $('scroller').addEventListener('scroll', () => { if (auto && Math.abs($('scroller').scrollTop - auto.y) > 3) auto.y = $('scroller').scrollTop; });
+}
+// Handwriting lives beside its song (ink/{id}) and is fetched when the song is opened, or ahead of time in a setlist.
+const inks = new Map(), inkWait = new Map(), inkBad = new Set();
+function getInk(id) {
+  if (inks.has(id) || inkWait.has(id) || inkBad.has(id) || !db) return;
+  const read = db.doc('ink/' + id).get().then(s => { const d = s.data?.(); if (Array.isArray(d?.ink) && Array.isArray(d.page)) { inks.set(id, d); inkBad.delete(id); inkCame(id); } });
+  const late = new Promise((_, no) => setTimeout(no, 12000));
+  inkWait.set(id, Promise.race([read, late]).catch(() => { }).then(() => { inkWait.delete(id); if (!inks.has(id)) { inkBad.add(id); inkCame(id); } }));
+}
+function inkCame(id) { if (current()?.song.ink === id && $('chart')) { const y = $('scroller').scrollTop; renderChart(); $('scroller').scrollTop = y; } }
+const inkOn = c => !!c.song.ink && prefs.hand !== false;
+function inkBar(c) {
+  if (!c.song.ink) return '';
+  const on = inkOn(c), have = inks.has(c.song.ink), bad = inkBad.has(c.song.ink);
+  return `<div class="inkbar">${on && !have ? `<span>${bad ? 'Your handwriting for this song didn’t open. It is still saved.' : 'Opening your handwriting…'}</span>${bad ? '<button data-act="inkretry">Try again</button>' : ''}` : `<button data-act="hand">${on ? 'Hide handwriting' : 'Show handwriting'}</button>`}</div>`;
+}
+function renderChart() {
+  const c = current(); if (!c || !$('chart')) return;
+  const fn = shown(c), ch = $('chart');
+  ch.style.setProperty('--size', prefs.size + 'px'); if (c.song.ink) getInk(c.song.ink); c.set?.items.forEach(x => { const k = songs.get(x.sid)?.ink; if (k) getInk(k); });
+  const sheetOf = inkOn(c) && inks.get(c.song.ink), note = c.song.notes ? `<section data-l=""><div class="sticky">${esc(c.song.notes)}</div></section>` : '';
+  ch.className = sheetOf ? 'hand' : prefs.cols === 2 ? 'two' : '';
+  ch.innerHTML = inkBar(c) + (sheetOf ? note + Ink.page(sheetOf, c.song.body, ch => M.isChord(ch) ? fn(ch) : ch, prefs.mode === 'shapes' && c.capo ? `${c.key} (capo ${c.capo}, play ${c.shape})` : c.key) : (!M.chordsOf(c.song.body).length ? `<p class="nochords"><span>${c.song.body.trim() ? 'This song has lyrics but no chords yet.' : 'This song has no words or chords yet.'}</span><button data-go="edit-${c.song.id}">Add chords</button></p>` : '') + note + M.parse(c.song.body).map(s => `<section data-l="${esc(s.label)}" class="${/^chorus|^refrain|^coro\b|^(final|last) chorus/i.test(s.label) ? 'cho' : ''}">${s.label ? `<h3>${esc(s.label)}</h3>` : ''}${s.lines.map(l => lineHtml(l, fn)).join('')}</section>`).join(''))
+    + (c.song.copyright || c.song.ccli ? `<p class="cr">${esc([c.song.copyright, c.song.ccli && 'CCLI ' + c.song.ccli].filter(Boolean).join(' · '))}</p>` : '');
+  $('v-key').textContent = c.key; $('v-capo').textContent = c.capo || 'None'; metro.show();
+  const [a, b] = $('shape').children;
+  a.textContent = prefs.mode === 'numbers' ? 'Showing numbers' : prefs.mode === 'concert' ? `Showing concert chords in ${c.key}` : c.capo ? `Play ${c.shape} shapes` : `Play in ${c.key}`;
+  b.textContent = prefs.mode === 'shapes' ? (c.capo ? `with capo ${c.capo}, sounds in ${c.key}` : 'no capo') : c.capo ? `Capo ${c.capo} not applied to chart` : '';
+  $('changed').hidden = !c.changed;
+  $('changed').firstElementChild.textContent = `Changed on this device only. Saved as ${c.base.key}${c.base.capo ? ', capo ' + c.base.capo : ', no capo'}.`;
+  document.querySelector('[data-act="capo-"]').disabled = c.capo <= 0; document.querySelector('[data-act="capo+"]').disabled = c.capo >= 11;
+}
+
+// ---------- setlist page ----------
+const uidItem = (s) => ({ uid: newId(), sid: s.id, title: s.title });
+function mountSet(st) {
+  $('main').innerHTML = `<div class="top"><button class="icon bare narrow" data-go="sets" aria-label="Back to setlists">${ico(I.back)}</button><div><h2>Setlist</h2></div><button class="icon bare" data-act="setmore" aria-label="Setlist options">${ico(I.more)}</button><button class="solid" id="b-start" data-go="play-${st.id}-0">Start</button></div>
+    <div class="scrolls"><div class="page"><div class="two-up"><label>Name<input id="s-name" maxlength="120"></label><label>Date<input id="s-date" type="date"></label></div><ul class="items" id="items"></ul><div class="row" style="margin-top:16px"><button class="solid" data-act="pick">Add songs</button></div></div></div>`;
+  $('s-name').value = st.name; $('s-date').value = st.date || '';
+  $('s-name').onchange = e => put('sets', st.id, { ...sets.get(st.id), name: e.target.value.trim() || 'Untitled setlist' });
+  $('s-date').onchange = e => put('sets', st.id, { ...sets.get(st.id), date: e.target.value });
+}
+function renderItems(st) {
+  const f = document.activeElement; if (f !== $('s-name')) $('s-name').value = st.name; if (f !== $('s-date')) $('s-date').value = st.date || '';
+  const items = st.items || []; $('b-start').disabled = !items.length;
+  const again = f?.dataset?.mv && [f.dataset.mv, f.dataset.uid];
+  $('items').innerHTML = items.map((it, i) => {
+    const s = songs.get(it.sid), c = s && ctxOf(s, it, 'set-' + st.id + '-' + it.uid), t = esc(s?.title || it.title || 'Song');
+    return `<li><button class="open" data-go="play-${st.id}-${i}"><span class="k">${c ? esc(c.key) : '?'}</span><span><strong>${t}</strong><small>${c ? esc([c.capo ? `Capo ${c.capo}, ${c.shape} shapes` : 'No capo', s.tempo && s.tempo + ' bpm'].filter(Boolean).join(' · ')) : loaded.songs ? 'This song was deleted' : ''}</small></span></button>
+    <span class="mv"><button class="icon bare" data-mv="-1" data-uid="${esc(it.uid)}" aria-label="Move ${t} up" ${i ? '' : 'disabled'}>${ico(I.up)}</button><button class="icon bare" data-mv="1" data-uid="${esc(it.uid)}" aria-label="Move ${t} down" ${i < items.length - 1 ? '' : 'disabled'}>${ico(I.down)}</button><button class="icon bare" data-mv="0" data-uid="${esc(it.uid)}" aria-label="Remove ${t}">${ico(I.x)}</button></span></li>`;
+  }).join('') || '<li><p class="mute" style="padding:12px 0">Add the songs for this service. Each one can have its own key and capo here without changing the song itself.</p></li>';
+  if (again) [...$('items').querySelectorAll('[data-mv]')].find(b => b.dataset.mv === again[0] && b.dataset.uid === again[1])?.focus();
+}
+function moveItem(uid, d) {
+  const st = sets.get(route.id), items = [...st.items], i = items.findIndex(x => x.uid === uid); if (i < 0) return;
+  const [it] = items.splice(i, 1); if (d) items.splice(i + d, 0, it);
+  put('sets', st.id, { ...st, items }); if (!d) toast('Removed from setlist.', 'Undo', () => put('sets', st.id, { ...sets.get(st.id), items: st.items }));
+}
+
+// ---------- editor ----------
+const keyOpts = (list, v) => list.map(k => `<option ${k === v ? 'selected' : ''}>${k}</option>`).join('');
+const blank = () => ({ title: '', artist: '', typed: '', key: '', capo: 0, tempo: '', time: '4/4', tags: [], order: '', ccli: '', copyright: '', notes: '', body: '' });
+function mountEdit() {
+  const id = route.id || 'new', s = draft?.id === id ? draft.d : { ...blank(), ...(route.id ? songs.get(route.id) : {}) };
+  $('main').innerHTML = `<div class="top"><div><h2>${route.id ? 'Edit song' : 'New song'}</h2></div><button data-act="canceledit">Cancel</button><button class="solid" data-act="saveedit">Save</button></div>
+  <div class="scrolls"><form class="page" id="edit" autocomplete="off">
+    <div class="two-up"><label>Title<input id="e-title" maxlength="200"></label><label>Artist<input id="e-artist" maxlength="200"></label></div>
+    <label for="e-body"><span>Words and chords</span><small>Paste chords above lyrics, or type them inside the line like [G]Amazing [C]grace. Start sections with “Verse 1:” or “Chorus:”.</small></label>
+    <textarea id="e-body" spellcheck="false" autocapitalize="sentences"></textarea>
+    <div class="two-up"><label>Key<select id="e-key"></select><small>The key you play it in and people hear</small></label>
+    <label>Capo<select id="e-capo">${Array.from({ length: 12 }, (_, i) => `<option value="${i}">${i || 'None'}</option>`).join('')}</select><small>Chords adjust to the right shapes</small></label></div>
+    <p class="mute" id="e-shows" aria-live="polite"></p>
+    <details id="e-fix"><summary>Every chord showing wrong?</summary><label>The chords typed above are in the key of<select id="e-typed"><option value="">Detect</option>${keyOpts(M.ALL_KEYS)}</select><small>This doesn’t change the key you play in. Leave it alone unless every chord is off by the same amount.</small></label><p id="e-guess"></p></details>
+    <div class="two-up"><label>Tempo (bpm)<input id="e-tempo" type="number" inputmode="numeric" min="30" max="260"></label><label>Time<select id="e-time">${['4/4', '3/4', '6/8', '2/4', '12/8', '2/2', '5/4', '7/8', '9/8'].map(t => `<option>${t}</option>`).join('')}</select></label><label>Tags<input id="e-tags"><small>Separate with commas</small></label></div>
+    <div class="two-up"><label>Song order<input id="e-order" placeholder="V1, C, V2, C, B, C"><small>Shows as buttons that jump to each part</small></label><label>CCLI song number<input id="e-ccli"></label></div>
+    <label>Copyright<input id="e-copyright"></label><label>Sticky note<textarea id="e-notes" rows="4"></textarea><small>Shown at the top of the song</small></label>
+  </form></div>`;
+  const F = ['title', 'artist', 'body', 'typed', 'capo', 'tempo', 'time', 'order', 'ccli', 'copyright', 'notes'];
+  const fill = d => { F.forEach(k => $('e-' + k).value = d[k] ?? ''); $('e-tags').value = (d.tags || []).join(', '); if (!$('e-time').value) $('e-time').value = '4/4'; keys(d.key); };
+  const typed = () => $('e-typed').value || M.guessKey($('e-body').value) || 'C';
+  // Song key and typed key are separate: changing one never moves the other. Only a new song's key follows its chords, until one is picked.
+  let picked = !!route.id;
+  function keys(want) {
+    const t = typed(), keep = want && M.isMinor(want) === M.isMinor(t), list = M.keysLike(t), k = keep ? want : t;
+    if (keep) list[M.keysLike(want).indexOf(want)] = want; // same pitch, the player's own spelling
+    $('e-key').innerHTML = keyOpts(list, k); $('e-key').value = k; shows();
+  }
+  function shows() {
+    const t = typed(), k = $('e-key').value, capo = +$('e-capo').value, sh = M.shapeKey(k, capo), cs = M.chordsOf($('e-body').value).filter(M.isChord), g = cs.length ? M.guessKey($('e-body').value) : '';
+    $('e-shows').textContent = cs.length ? `Shows as ${sh} ${capo ? `shapes with capo ${capo}, sounds in ${k}` : 'with no capo'}. First chords: ${cs.slice(0, 4).map(c => M.transpose(c, t, sh)).join('  ')}` : '';
+    $('e-guess').textContent = !g ? '' : !$('e-typed').value ? `Detected: ${g}.` : g !== t ? `These chords look like they’re typed in ${g}, not ${t}.` : '';
+  }
+  mountEdit.read = () => { const d = {}; F.forEach(k => d[k] = $('e-' + k).value); d.capo = +d.capo; d.tags = $('e-tags').value.split(',').map(x => x.trim()).filter(Boolean); d.key = $('e-key').value; return d; };
+  mountEdit.typed = typed;
+  fill(s);
+  const keep = () => { draft = { id, d: mountEdit.read() }; store.set('draft', draft); };
+  $('edit').addEventListener('input', e => { if (e.target.id === 'e-key') picked = true; if (['e-body', 'e-typed'].includes(e.target.id)) keys(picked ? $('e-key').value : ''); else shows(); keep(); });
+  $('edit').onsubmit = e => e.preventDefault();
+  $('e-body').addEventListener('paste', () => { if ($('e-body').value.trim() || route.id) return; setTimeout(() => { // pasted a whole song: fill the fields from it
+    if (!$('e-body')) return; const x = M.extract($('e-body').value), d = mountEdit.read();
+    fill({ ...d, title: d.title || x.title, artist: d.artist || x.artist, body: x.title && !d.title || !x.title ? x.body : $('e-body').value, typed: x.typed, key: x.key, capo: x.capo || d.capo, tempo: x.tempo || d.tempo, time: x.time || d.time, tags: d.tags.length ? d.tags : x.tags, order: d.order || x.order, ccli: d.ccli || x.ccli, copyright: d.copyright || x.copyright, notes: d.notes || x.notes }); keep();
+  }, 0); });
+}
+async function saveEdit() {
+  if (!canSave()) return;
+  const d = mountEdit.read(); d.typed = mountEdit.typed(); d.key = d.key || d.typed; d.tempo = +d.tempo || 0; d.title = d.title.trim();
+  if (M.chordsOf(d.body).length) d.tags = d.tags.filter(t => t !== 'Needs chords');
+  if (!d.title) { toast('Give the song a title first.'); $('e-title').focus(); return; }
+  const id = route.id || newId(), held = draft; delete ov['song-' + id]; store.set('ov', ov);
+  draft = null; go('song-' + id);
+  if (await put('songs', id, { ...(songs.get(id) || {}), _hay: undefined, ...d })) { store.set('draft', null); render(); }
+  else { draft = { ...(held || {}), id: route.id ? id : 'new', d }; draft.id = songs.has(id) ? id : 'new'; store.set('draft', draft); go(songs.has(id) ? 'edit-' + id : 'new'); }
+}
+
+// ---------- empty page ----------
+function mountEmpty() {
+  const S = inSets(), first = !songs.size && loaded.songs;
+  $('main').innerHTML = first ? `<div class="empty"><h2>Every song, in the key you need</h2><p>Add a song by pasting its chords, or import ChordPro, OnSong text or plain text files. Then change key or capo while you play.</p><div class="row"><button class="solid" data-go="new">New song</button><button data-act="import">Import files</button><button data-act="hymns">Add three hymns to try</button></div></div>`
+    : `<div class="empty"><h2>${S ? 'Pick a setlist' : loaded.songs || gotAny ? 'Pick a song' : 'Opening your songbook'}</h2></div>`;
+}
+
+// ---------- render ----------
+let bulk = false, lastR = 0;
+function render() {
+  if (bulk && Date.now() - lastR < 2000) return; lastR = Date.now();
+  let r = route; const c = current(), st = ['set', 'play'].includes(r.v) && sets.get(r.id);
+  paintPage();
+  document.body.classList.toggle('stage', prefs.stage && !!c);
+  const firstRun = !songs.size && loaded.songs && r.v === 'songs';
+  document.body.classList.toggle('inmain', !['songs', 'sets'].includes(r.v) || firstRun);
+  renderList();
+  let want = r.v + (r.id || '') + (r.n ?? '');
+  if (r.v === 'new' || r.v === 'edit' && (songs.has(r.id) || draft?.id === r.id)) { if (mounted !== want) { mounted = want; mountEdit(); } return; }
+  if (c) { // rebuild only when this song or setlist changed
+    const sig = want + (c.song.updated || 0) + (c.set?.updated || 0) + (c.set ? songs.get(c.set.items[r.n + 1]?.sid)?.title : '');
+    if (mounted !== sig) { const same = mounted.startsWith(want), y = $('scroller')?.scrollTop; stopScroll(); mounted = sig; mountSong(c); renderChart(); if (same && y) $('scroller').scrollTop = y; }
+    return;
+  }
+  if (st && r.v === 'set') { if (mounted !== want) { mounted = want; mountSet(st); } renderItems(st); return; }
+  metro.stop(); metro.id = '';
+  if (['songs', 'sets'].includes(r.v) || !(loaded.songs && loaded.sets)) { mounted = ''; mountEmpty(); }
+  else { mounted = ''; $('main').innerHTML = `<div class="empty"><h2>That isn’t here any more</h2><div class="row"><button class="solid" data-go="${st ? 'set-' + st.id : 'songs'}">${st ? 'Back to the setlist' : 'Back to songs'}</button></div></div>`; }
+}
+
+// ---------- sheets ----------
+function sheet(title, sub, html) { const d = $('sheet'); d.innerHTML = `<div class="row"><div class="grow"><h2>${esc(title)}</h2>${sub ? `<p class="mute">${esc(sub)}</p>` : ''}</div><button class="icon bare" data-act="close" aria-label="Close">${ico(I.x)}</button></div><div class="body">${html}</div>`; if (!d.open) d.showModal(); d.scrollTop = 0; }
+function closeSheet() { if ($('sheet').open) $('sheet').close(); }
+$('sheet').addEventListener('click', e => { if (e.target === $('sheet')) closeSheet(); });
+function displaySheet() {
+  const seg = (k, opts) => `<div class="seg">${opts.map(([v, t]) => `<button data-pref="${k}" data-v="${v}" aria-pressed="${String(prefs[k]) === String(v)}">${t}</button>`).join('')}</div>`;
+  sheet('Display', '', `<div><b>Chords</b>${seg('mode', [['shapes', 'Capo shapes'], ['concert', 'Concert key'], ['numbers', 'Numbers']])}</div>
+  ${current()?.song.ink ? `<div><b>Handwriting</b>${seg('hand', [[true, 'Show'], [false, 'Hide']])}</div>` : ''}<div><b>Text size</b>${$('chart')?.classList.contains('hand') ? '<p class="mute">Your handwriting page always fills the screen width. Size and columns apply when handwriting is hidden.</p>' : ''}<div class="seg"><button data-act="size-">Smaller</button><button data-act="size+">Larger</button><button data-act="fit">Fit on one screen</button></div></div>
+  <div><b>Columns</b>${seg('cols', [[1, 'One'], [2, 'Two']])}</div><div><b>Background</b>${seg('page', [['white', 'White, black words'], ['dark', 'Dark for stage'], ['auto', 'Match device']])}</div>
+  <label>Scroll speed<input id="speed" type="range" min="1" max="20" value="${prefs.speed}"></label>`);
+}
+function fit() {
+  const ch = $('chart'), sc = $('scroller'); if (ch.classList.contains('hand')) return toast('Handwriting pages always fill the width of the screen.');
+  ch.classList.add('fit'); let s = 40;
+  for (; s > 10; s--) { ch.style.setProperty('--size', s + 'px'); if (sc.scrollHeight <= sc.clientHeight + 1 && ch.scrollWidth <= ch.clientWidth + 1) break; }
+  const fits = sc.scrollHeight <= sc.clientHeight + 1; prefs.size = fits ? s : 12; savePrefs(); renderChart(); sc.scrollTop = 0;
+  if (fits) $('chart').classList.add('fit'); else toast('This song is too long for one screen, even at the smallest size. Try two columns.');
+}
+function metroSheet() {
+  const c = current(), b = Math.round(metro.bpm), known = !metro.ear || metro.heard;
+  sheet('Metronome', '', `<div class="row"><button data-act="bpm-" aria-label="Slower">−</button><strong class="grow" id="m-bpm" style="font-size:32px;text-align:center">${b} bpm</strong><button data-act="bpm+" aria-label="Faster">+</button></div>
+  <div class="seg"><button class="solid" id="m-go" data-act="metrogo">${metro.on ? 'Stop' : 'Start'}</button><button data-act="tap">Tap tempo</button></div>
+  ${metro.ear ? `<div class="seg"><button data-act="half">Half speed</button><button data-act="double">Double speed</button></div><p class="mute">Listening. If the beat is wrong, tap the tempo a few times. The click is off so the microphone doesn’t hear it.</p>`
+    : `<div class="seg"><button data-act="listen">Listen and follow</button></div><p class="mute">Uses the microphone to match the tempo you’re playing. ${c?.song.tempo ? '' : 'This song has no saved tempo, so tap the tempo first for the best result. '}Nothing is recorded.</p>
+  <div class="seg"><button data-pref="click" data-v="true" aria-pressed="${prefs.click}">Sound and flash</button><button data-pref="click" data-v="false" aria-pressed="${!prefs.click}">Flash only</button></div>`}
+  ${known && c ? `<div class="seg"><button data-act="savetempo">Save this tempo to the song</button></div>` : ''}`);
+}
+const pickRows = q => findSongs(q, '', 'title').map(s => `<button data-add="${s.id}"><span>${esc(s.title)}<br><small>${esc(s.artist || '')}</small></span><small>${esc(s.key)}</small></button>`).join('') || '<p class="mute">No songs match.</p>';
+
+// ---------- auto-scroll, pages and metronome ----------
+let auto = null, wake = null;
+async function keepAwake(on) { try { if (on) wake = await navigator.wakeLock?.request('screen'); else { await wake?.release(); wake = null; } } catch { } }
+function stopScroll() { if (!auto) return; cancelAnimationFrame(auto.raf); auto = null; $('b-scroll')?.setAttribute('aria-pressed', 'false'); if ($('b-scroll')) $('b-scroll').textContent = 'Scroll'; if (!metro.on) keepAwake(false); }
+function startScroll() {
+  const sc = $('scroller'); if (sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 2) sc.scrollTop = 0;
+  auto = { y: sc.scrollTop, t: performance.now(), hold: false }; $('b-scroll').setAttribute('aria-pressed', 'true'); $('b-scroll').textContent = 'Stop'; keepAwake(true);
+  const tick = now => { if (!auto) return; const dt = Math.min(100, now - auto.t); auto.t = now; if (!auto.hold) { auto.y += prefs.speed * 5 * dt / 1000; sc.scrollTop = auto.y; if (auto.y + sc.clientHeight >= sc.scrollHeight) return stopScroll(); } auto.raf = requestAnimationFrame(tick); };
+  auto.raf = requestAnimationFrame(tick);
+}
+for (const ev of ['pointerup', 'pointercancel']) addEventListener(ev, () => { if (auto) { auto.hold = false; auto.y = $('scroller')?.scrollTop ?? 0; } });
+function page(d) {
+  const sc = $('scroller'), end = sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 4;
+  if (route.v === 'play') { if (d > 0 && end) return step(1); if (d < 0 && sc.scrollTop <= 2) return step(-1); }
+  sc.scrollBy({ top: d * sc.clientHeight * .8, behavior: 'auto' });
+}
+function step(d) { const n = route.n + d; if (route.v === 'play' && n >= 0 && n < sets.get(route.id).items.length) go(`play-${route.id}-${n}`); }
+const metro = {
+  on: false, bpm: 80, beats: 4, id: '', ac: null, taps: [],
+  start() { try { this.ac ||= new (window.AudioContext || webkitAudioContext)(); this.ac.resume(); } catch { this.ac = null; } this.on = true; this.run_id = (this.run_id || 0) + 1; this.n = this.shift = 0; this.cur = -1; this.draw(); keepAwake(true); this.next = performance.now() + 60; this.t = setInterval(() => this.run(), 25); },
+  stop() { if (!this.on) return; this.on = false; clearInterval(this.t); this.deaf(); this.draw(); if (!auto) keepAwake(false); },
+  // The beat banner: the whole bar lights on every beat, in yellow on beat 1.
+  draw() {
+    const f = $('flash'); if (!f) return;
+    f.hidden = !this.on; f.className = ''; $('b-metro').setAttribute('aria-pressed', this.on);
+    f.innerHTML = this.on ? `<button id="beats" data-act="one" aria-label="Make this beat 1">${Array.from({ length: this.beats }, (x, i) => `<b>${i + 1}</b>`).join('')}</button>${this.ear ? '<div id="hear"><strong id="f-bpm"></strong><small id="f-state"></small></div>' : ''}<button data-act="metrostop">Stop</button>` : '';
+    this.show();
+  },
+  show() {
+    if (!(Math.abs(this.seen - this.bpm) < .8)) this.seen = Math.round(this.bpm); // no flicker between two numbers
+    const b = this.seen + ' bpm'; if ($('m-bpm')) $('m-bpm').textContent = b; if ($('v-bpm')) $('v-bpm').textContent = b;
+    if ($('f-bpm')) { $('f-bpm').textContent = this.heard ? this.seen : '…'; $('f-state').textContent = !this.heard ? 'Listening' : this.ear.tracker.sure > .15 ? 'Following' : 'Holding'; }
+  },
+  // ---- listening: the microphone's sound is measured on this device and never kept
+  async listen() {
+    const id = this.id; let s;
+    if (!navigator.mediaDevices?.getUserMedia) return toast('The microphone isn’t available here. Open your songbook in Safari to use it.');
+    store.set('micask', Date.now());
+    try { s = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } }); }
+    catch (e) {
+      setTimeout(() => store.set('micask', 0), 4000);
+      return toast(e.name === 'NotFoundError' ? 'No microphone was found.' : 'The microphone isn’t available. If you just allowed it, tap Listen and follow again. It doesn’t work inside the Claude app, so use Safari there.');
+    }
+    store.set('micask', 0);
+    const quit = () => s.getTracks().forEach(t => t.stop());
+    if (this.id !== id || !current()) return quit();
+    try {
+      const C = window.AudioContext || webkitAudioContext, ctx = new C(), src = ctx.createMediaStreamSource(s), node = ctx.createScriptProcessor(1024, 1, 1), tracker = new TempoTracker(ctx.sampleRate);
+      const hint = this.tapped === id ? this.bpm : current().song.tempo; tracker.reset(hint || 0);
+      node.onaudioprocess = e => { if (tracker.push(e.inputBuffer.getChannelData(0), performance.now())) this.follow(); };
+      src.connect(node); node.connect(ctx.destination); ctx.resume();
+      this.stop(); this.heard = false; this.ear = { quit, ctx, node, src, tracker };
+      s.getTracks()[0].onended = () => { if (this.ear?.quit === quit) { this.stop(); toast('The microphone was turned off, so the metronome stopped listening.'); } };
+      this.start();
+    } catch { quit(); this.deaf(); toast('Listening couldn’t start. Try again.'); }
+  },
+  deaf() { const e = this.ear; if (!e) return; this.ear = null; this.heard = false; e.node.onaudioprocess = null; e.src.disconnect(); e.node.disconnect(); e.quit(); e.ctx.close(); this.bpm = Math.round(this.bpm); },
+  follow() {
+    const k = this.ear?.tracker; if (!k) return;
+    if (k.locked) {
+      this.bpm = k.bpm; const p = 60000 / k.bpm, late = 25; let e = (k.beatAt - late - this.next) % p; if (e > p / 2) e -= p; if (e < -p / 2) e += p;
+      if (!this.heard) { this.heard = true; this.n = this.shift = 0; this.cur = -1; this.next += e; while (this.next < performance.now()) this.next += p; }
+      else if (k.sure > .15) { this.off = Math.abs(e) > p * .25 ? (this.off || 0) + 1 : 0; if (this.off >= 4) { this.next += e; this.off = 0; } else if (!this.off) this.next += e * .3; }
+    }
+    this.show();
+  },
+  // The player taps the banner on the first beat of a bar
+  one() { if (!this.on || this.cur < 0) return; const early = performance.now() - this.at > 30000 / this.bpm; this.shift = this.cur + (early ? 1 : 0); if (!early) this.hit(0); },
+  hit(i) {
+    const f = $('flash'); if (!f || !$('beats')) return;
+    [...$('beats').children].forEach((b, k) => b.classList.toggle('now', k === i));
+    // Past 180 bpm a full-bar flash would exceed three a second, which can trigger seizures, so only the number moves.
+    f.className = 'hit' + (i ? '' : ' one') + (this.bpm > 180 ? ' fast' : '');
+    const id = this.hitId = (this.hitId || 0) + 1; setTimeout(() => { if (id === this.hitId) f.classList.remove('hit'); }, Math.min(200, 27000 / this.bpm));
+  },
+  run() {
+    const now = performance.now(); if (now - this.next > 1000) this.next = now;
+    if (this.ear && !this.heard) return;
+    while (this.next < now + 100) {
+      const wait = Math.max(0, this.next - now), n = this.n, one = (n - this.shift) % this.beats === 0, id = this.run_id;
+      if (prefs.click && !this.ear && this.ac?.state === 'running') { const o = this.ac.createOscillator(), g = this.ac.createGain(), at = this.ac.currentTime + wait / 1000; o.frequency.value = one ? 1500 : 1000; g.gain.setValueAtTime(.35, at); g.gain.exponentialRampToValueAtTime(.001, at + .05); o.connect(g).connect(this.ac.destination); o.start(at); o.stop(at + .06); }
+      setTimeout(() => { if (this.on && id === this.run_id) { this.cur = n; this.at = performance.now(); this.hit((((n - this.shift) % this.beats) + this.beats) % this.beats); } }, wait);
+      this.n++; this.next += 60000 / this.bpm;
+    }
+  },
+  set(b) { this.bpm = Math.max(30, Math.min(260, Math.round(b))); this.ear?.tracker.steer(this.bpm); this.show(); }
+};
+
+// ---------- import and backup ----------
+async function importFiles(files) {
+  if (!canSave()) return;
+  if (!loaded.songs) { toast('Your songbook is still opening. Try again in a moment.'); return; }
+  let added = 0, same = 0; const bad = [], jobs = [];
+  for (const f of files) {
+    try {
+      const text = await f.text();
+      if (/\.json$/i.test(f.name)) {
+        const j = JSON.parse(text); if (j.app !== 'worship-songbook') throw 0;
+        for (const x of j.ink || []) if (/^[a-z0-9]+$/.test(x.id) && Array.isArray(x.ink) && !inks.has(x.id) && !(await db.doc('ink/' + x.id).get()).exists) { const { id, ...d } = x; await write('ink/' + id, 'set', d); }
+        for (const [kind, map] of [['songs', songs], ['sets', sets]]) for (const x of j[kind] || []) { if (!/^[a-z0-9]+$/.test(x.id)) continue; if (map.has(x.id)) same++; else jobs.push([kind, x.id, x]); }
+      } else {
+        if (text.includes('\0') || /^%PDF|^PK/.test(text)) throw 0;
+        const s = M.extract(text, f.name); if (!s.body.trim()) throw 0;
+        if ([...songs.values(), ...jobs.map(j => j[2])].some(x => x.title === s.title && x.body === s.body)) same++; else jobs.push(['songs', newId(), { ...s, time: s.time || '4/4' }]);
+      }
+    } catch { bad.push(f.name); }
+  }
+  for (const [kind, id, x] of jobs) { if (jobs.length > 3) toast(`Adding ${added + 1} of ${jobs.length}…`); if (!await put(kind, id, x, true)) { toast(`Stopped after ${added} of ${jobs.length}. The rest were not saved. Import the files again to finish.`); return; } added++; }
+  go('songs'); toast([`Added ${added}.`, same && `${same} already here.`, bad.length && `Couldn’t read ${bad.slice(0, 3).join(', ')}${bad.length > 3 ? ' and ' + (bad.length - 3) + ' more' : ''}.`].filter(Boolean).join(' '));
+}
+const strip = ({ _hay, ...x }) => x;
+async function backup() {
+  // A backup without the handwriting would be a trap, so it is all there or there is no file.
+  const need = [...new Set([...songs.values()].map(s => s.ink).filter(Boolean))], ink = [];
+  if (need.length) {
+    toast('Gathering your songs and handwriting…');
+    for (let i = 0; i < need.length; i += 8) {
+      need.slice(i, i + 8).forEach(k => { inkBad.delete(k); getInk(k); }); await Promise.all(need.slice(i, i + 8).map(k => inkWait.get(k)));
+    }
+    for (const k of need) { const d = inks.get(k); if (!d) return toast('No backup was made, because some handwriting could not be read. Check your connection and try again.'); ink.push({ ...d, id: k }); }
+  }
+  const data = JSON.stringify({ app: 'worship-songbook', version: 1, songs: [...songs.values()].map(strip), sets: [...sets.values()], ink });
+  if (!songs.size) return toast('There are no songs to back up yet.');
+  if (!dl) return copy(data, 'Backup copied. Paste it into a file ending in .json to keep it.');
+  try { await dl.save({ filename: `zamar-${today()}.json`, data }); toast('Backup saved. Use Import to bring it back.'); } catch (e) { if (e?.code !== 'declined') toast('The backup could not be saved here. Try from a computer.'); }
+}
+const HYMNS = [
+  { title: 'Amazing Grace', artist: 'John Newton', typed: 'G', key: 'G', capo: 0, tempo: 84, time: '3/4', tags: ['Hymn', 'Grace'], order: 'V1, V2, V3', copyright: 'Public domain', body: 'Verse 1:\nA[G]mazing grace! How [C]sweet the [G]sound\nThat saved a wretch like [D]me\nI [G]once was lost, but [C]now am [G]found\nWas [Em]blind, but [D]now I [G]see\n\nVerse 2:\n’Twas [G]grace that taught my [C]heart to [G]fear\nAnd grace my fears re[D]lieved\nHow [G]precious did that [C]grace ap[G]pear\nThe [Em]hour I [D]first be[G]lieved\n\nVerse 3:\nThrough [G]many dangers, [C]toils and [G]snares\nI have already [D]come\n’Tis [G]grace hath brought me [C]safe thus [G]far\nAnd [Em]grace will [D]lead me [G]home' },
+  { title: 'Come Thou Fount', artist: 'Robert Robinson', typed: 'D', key: 'D', capo: 0, tempo: 92, time: '3/4', tags: ['Hymn', 'Praise'], order: 'V1, V2', copyright: 'Public domain', body: 'Verse 1:\n[D]Come, Thou Fount of [A]every [D]blessing\nTune my [G]heart to [A]sing Thy [D]grace\nStreams of mercy, [A]never [D]ceasing\nCall for [G]songs of [A]loudest [D]praise\nTeach me [A]some me[Bm]lodious [G]sonnet\n[D]Sung by [A]flaming [Bm]tongues a[G]bove\n[D]Praise the mount! I’m [A]fixed up[D]on it\nMount of [G]Thy re[A]deeming [D]love\n\nVerse 2:\n[D]O to grace how [A]great a [D]debtor\nDaily [G]I’m con[A]strained to [D]be\nLet Thy goodness, [A]like a [D]fetter\nBind my [G]wandering [A]heart to [D]Thee\nProne to [A]wander, [Bm]Lord, I [G]feel it\n[D]Prone to [A]leave the [Bm]God I [G]love\n[D]Here’s my heart, O [A]take and [D]seal it\nSeal it [G]for Thy [A]courts a[D]bove' },
+  { title: 'Holy, Holy, Holy', artist: 'Reginald Heber', typed: 'D', key: 'D', capo: 0, tempo: 88, time: '4/4', tags: ['Hymn', 'Holiness'], order: '', copyright: 'Public domain', body: 'Verse 1:\n[D]Holy, [Bm]holy, [A]ho[D]ly! [G]Lord God Al[D]mighty!\n[A]Early in the [Bm]morning our [E]song shall rise to [A]Thee\n[D]Holy, [Bm]holy, [A]ho[D]ly! [G]Merciful and [D]mighty!\n[Bm]God in three [D]Persons, [G]blessed [A]Trini[D]ty!' }];
+
+// ---------- Planning Center ----------
+const PC = 'Planning Center', pco = { list: null, sel: new Set(), q: '', when: 'year', busy: false, stop: false };
+let mcp;
+async function pcoCall(tool, input) {
+  mcp ||= await window.claude?.use('mcp').catch(() => null); if (!mcp) throw { code: 'not_granted' };
+  for (let i = 0; ; i++) {
+    try { const r = await mcp.callTool(PC, tool, input, { cache: false }), p = r.payload; const v = typeof p === 'string' ? JSON.parse(p) : p; if (!Array.isArray(v?.data)) throw { code: 'upstream_error' }; return v; }
+    catch (e) { if (e?.retryable && i < 2) await new Promise(r => setTimeout(r, Math.min(e.retryAfterMs || 1500 * (i + 1), 20000) + Math.random() * 400)); else throw e; }
+  }
+}
+function pcoWhy(e) {
+  return { needs_reauth: 'Planning Center needs you to sign in again. Reconnect it in Claude’s connector settings, then try again.', server_not_connected: 'Planning Center isn’t connected to your Claude account. Connect it in Claude’s connector settings, then try again.',
+    approval_required: 'Planning Center needs your approval. Try again and choose Allow.', not_in_manifest: 'This page isn’t allowed to use Planning Center. Allow it when asked, or reload the page and try again.', consent_required: 'This page isn’t allowed to use Planning Center yet. Try again and choose Allow.',
+    blocked_by_policy: 'Planning Center’s song tools are turned off for your account.', tool_error: 'Planning Center refused the request. Your login may not have access to songs.',
+    not_granted: 'Planning Center can’t be reached in this view. Open the songbook in a web browser signed in to claude.ai.', capability_disabled: 'Planning Center can’t be reached in this view. Open the songbook in a web browser signed in to claude.ai.', held_export: 'Planning Center can’t be reached in this view.' }[e?.code] || 'Planning Center didn’t answer. Wait a moment and try again.';
+}
+async function openPco() {
+  if (!canSave()) return; if (!loaded.songs) return toast('Your songbook is still opening. Try again in a moment.');
+  if (pco.busy) return drawPcoSheet();
+  sheet('Planning Center', '', '<p id="pcomsg" role="status">Reading your song library…</p>');
+  try {
+    if (!pco.list) {
+      const out = []; let after;
+      do { const r = await pcoCall('services_songs', { per_page: 100, order_by: 'title', hidden: false, output_fields: ['id', 'title', 'author', 'copyright', 'ccli_number', 'themes', 'last_scheduled_at'], ...(after ? { page_after: after } : {}) }); out.push(...r.data); after = r.has_more && r.next_page_token; if ($('pcomsg')) $('pcomsg').textContent = `Reading your song library… ${out.length} of ${r.meta?.total_count || '?'}`; } while (after);
+      pco.list = out.filter(s => /^\d+$/.test(s.id));
+    }
+    if ($('pcomsg')) drawPcoSheet();
+  } catch (e) { if ($('pcomsg')) { $('pcomsg').textContent = pcoWhy(e); $('pcomsg').insertAdjacentHTML('afterend', '<button data-act="pco">Try again</button>'); } }
+}
+const plain = t => (t || '').toLowerCase().replace(/\([^)]*\)/g, '').replace(/[^\p{L}\p{N}]+/gu, '');
+let have = null; // songs already here from elsewhere, by CCLI number and by title
+const index = () => { have = { ccli: new Map(), title: new Set() }; for (const x of songs.values()) { if (x.ccli) have.ccli.set(String(x.ccli), x); if (!x.id.startsWith('pc')) have.title.add(plain(x.title)); } };
+const here = s => songs.get('pc' + s.id) || s.attributes.ccli_number && have.ccli.get(String(s.attributes.ccli_number));
+const twin = s => !here(s) && have.title.has(plain(s.attributes.title));
+const pcoDone = s => { const x = here(s); return x && M.chordsOf(x.body).length > 0; };
+function pcoShown() {
+  if (!have) index();
+  const w = pco.q.toLowerCase().split(/\s+/).filter(Boolean), cut = Date.now() - 366 * 864e5;
+  return pco.list.filter(s => !pcoDone(s) && (pco.when === 'all' || !twin(s)) && (pco.when !== 'year' || Date.parse(s.attributes.last_scheduled_at) > cut) && (pco.when !== 'new' || !here(s)) && w.every(x => (s.attributes.title + ' ' + (s.attributes.author || '')).toLowerCase().includes(x)));
+}
+function drawPcoSheet() {
+  index();
+  sheet('Planning Center', `${pco.list.length} songs in your church’s library`, `<input id="pcoq" type="search" placeholder="Search title or author" aria-label="Search Planning Center songs"><select id="pcowhen" aria-label="Which songs to show"><option value="year">Used in the last 12 months</option><option value="all">All songs</option><option value="new">Not in my songbook yet</option></select>
+    <div class="row"><span class="grow" id="pcocount" role="status"></span><button data-act="pcoall" id="pcoall"></button></div><div id="pcolist"></div><div id="pcobar"></div>`);
+  $('pcoq').value = pco.q; $('pcowhen').value = pco.when; $('pcoq').oninput = e => { pco.q = e.target.value; drawPco(); }; $('pcowhen').onchange = e => { pco.when = e.target.value; drawPco(); };
+  $('pcolist').onchange = e => { e.target.checked ? pco.sel.add(e.target.value) : pco.sel.delete(e.target.value); pcoBar(); }; drawPco();
+}
+function drawPco() {
+  if (!$('pcolist')) return; const l = pcoShown();
+  $('pcolist').innerHTML = l.map(s => `<label><input type="checkbox" value="${esc(s.id)}" ${pco.sel.has(s.id) ? 'checked' : ''}><span>${esc(s.attributes.title)}<small>${esc([here(s) ? 'In your songbook without chords' : twin(s) && 'You have a song with this title', s.attributes.author].filter(Boolean).join(' · '))}</small></span></label>`).join('') || '<p class="mute">Nothing left to import here.</p>';
+  pcoBar();
+}
+function pcoBar(msg) {
+  if (!$('pcobar')) return; const l = pcoShown(), n = pco.sel.size;
+  $('pcocount').textContent = `${l.length} shown, ${n} selected`; $('pcoall').textContent = l.length && l.every(x => pco.sel.has(x.id)) ? 'Clear these' : 'Select these'; $('pcoall').disabled = pco.busy || !l.length;
+  $('pcobar').innerHTML = pco.busy ? `<p role="status">${esc(msg || 'Importing…')}</p><button data-act="pcostop">Stop</button>` : `<button class="solid" data-act="pcogo" ${n ? '' : 'disabled'}>Import ${n || ''} ${n === 1 ? 'song' : 'songs'}</button>`;
+}
+async function importPco() {
+  if (pco.busy) return; const todo = pco.list.filter(s => pco.sel.has(s.id)), total = todo.length; let done = 0, chords = 0, fail = null; const missed = [];
+  if (!total) return; pco.busy = true; pco.stop = false; bulk = true; pcoBar(`Importing 0 of ${total}…`);
+  const worker = async () => {
+    for (let s; !pco.stop && !fail && (s = todo.shift());) {
+      try {
+        const x = M.planningCenterSong(s, await pcoCall('services_arrangements', { song_id: s.id, per_page: 25, include: ['keys'], output_fields: ['id', 'name', 'bpm', 'meter', 'sequence', 'chord_chart_key', 'chord_chart', 'notes'] })), has = M.chordsOf(x.body).length > 0, old = here(s);
+        // Never replace chords already here. A song without them is only touched when Planning Center now has some.
+        if (!old || has && !M.chordsOf(old.body).length) { if (!await put('songs', old?.id || 'pc' + s.id, old ? { ...x, key: x.key, tags: [...new Set([...(old.tags || []).filter(t => t !== 'Needs chords'), ...x.tags])] } : x, true)) { fail = { save: true }; break; } }
+        done++; if (has) chords++; pco.sel.delete(s.id);
+      } catch (e) { if (['tool_error', 'upstream_error', 'server_unavailable', 'response_too_large'].includes(e?.code) && missed.length < 10) missed.push(s.attributes.title); else fail = e; }
+      pcoBar(`Importing ${done} of ${total}…`);
+    }
+  };
+  await Promise.all([worker(), worker(), worker()]);
+  pco.busy = false; bulk = false; render();
+  const msg = `Imported ${done} of ${total}. ${chords} with chords, ${done - chords} with lyrics only.` + (missed.length ? ` Couldn’t read ${missed.slice(0, 3).join(', ')}${missed.length > 3 ? ` and ${missed.length - 3} more` : ''}.` : '');
+  if ($('pcolist')) { sheet(pco.stop || fail ? 'Import stopped' : 'Import finished', '', `<p>${esc(msg)}</p>${fail ? `<p>${esc(fail.save ? 'Songs could not be saved. Check your connection and that you can edit this songbook.' : pcoWhy(fail))}</p>` : ''}${done > chords ? '<p class="mute">Songs without chords are tagged “Needs chords”.</p>' : ''}<div class="row"><button class="solid" data-act="close">Done</button><button data-act="pco">Import more</button></div>`); }
+  else toast(msg);
+}
+
+// ---------- actions ----------
+const act = {
+  close: closeSheet, prev: () => step(-1), next: () => step(1),
+  'key-': () => { const c = current(); setKC(M.shift(c.key, -1), c.capo); }, 'key+': () => { const c = current(); setKC(M.shift(c.key, 1), c.capo); },
+  'capo-': () => { const c = current(); setKC(c.key, Math.max(0, c.capo - 1)); }, 'capo+': () => { const c = current(); setKC(c.key, Math.min(11, c.capo + 1)); },
+  keys() { const c = current(); sheet('Key', 'The key people hear. Your capo stays where it is.', `<div class="keys">${M.keysLike(c.key).map(k => `<button data-key="${k}" aria-pressed="${k === c.key}">${k}</button>`).join('')}</div>`); },
+  capos() { const c = current(); sheet('Capo', `The song stays in ${c.key}. Only the shapes change.`, `<div class="pick">${Array.from({ length: 10 }, (_, i) => { const s = M.shapeKey(c.key, i); return `<button data-capo="${i}" aria-pressed="${i === c.capo}"><span>${i ? 'Capo ' + i : 'No capo'}</span><span>${s} shapes${M.OPEN.has(s) ? ' <small>· open chords</small>' : ''}</span></button>`; }).join('')}</div>`); },
+  resetkc() { const c = current(); setKC(c.base.key, c.base.capo); },
+  async savekc() {
+    const c = current(), { key, capo } = c; if (!canSave()) return;
+    const ok = c.set ? await put('sets', c.set.id, { ...c.set, items: c.set.items.map(x => x.uid === c.item.uid ? { ...x, key, capo } : x) }) : await put('songs', c.song.id, { ...strip(c.song), key, capo });
+    if (ok) { delete ov[c.ctx]; store.set('ov', ov); renderChart(); toast(`Saved in ${key}${capo ? ', capo ' + capo : ''}.`); }
+  },
+  scroll: () => auto ? stopScroll() : startScroll(), metro: metroSheet, display: displaySheet, fit() { closeSheet(); fit(); },
+  'size-'() { prefs.size = Math.max(12, prefs.size - 1); savePrefs(); renderChart(); }, 'size+'() { prefs.size = Math.min(44, prefs.size + 1); savePrefs(); renderChart(); },
+  'bpm-': () => metro.set(metro.bpm - 1), 'bpm+': () => metro.set(metro.bpm + 1),
+  metrogo() { if (metro.on) { metro.stop(); $('m-go').textContent = 'Start'; } else { metro.start(); closeSheet(); } }, metrostop: () => metro.stop(),
+  tap() { const n = performance.now(), t = metro.taps; if (n - t[t.length - 1] > 2000) t.length = 0; t.push(n); if (t.length > 8) t.shift(); if (t.length > 1) { metro.set(60000 * (t.length - 1) / (n - t[0])); metro.tapped = metro.id; } },
+  listen() { closeSheet(); metro.listen(); }, half: () => metro.set(metro.bpm / 2), double: () => metro.set(metro.bpm * 2), one: () => metro.one(),
+  async savetempo() { const c = current(), b = Math.round(metro.bpm); closeSheet(); if (await put('songs', c.song.id, { ...songs.get(c.song.id), tempo: b })) toast(`Saved. This song is now ${b} bpm.`); },
+  hand() { prefs.hand = prefs.hand === false; savePrefs(); renderChart(); $('scroller').scrollTop = 0; }, inkretry() { const k = current().song.ink; inkBad.delete(k); getInk(k); renderChart(); },
+  stage() { prefs.stage = !prefs.stage; savePrefs(); render(); },
+  more() { const c = current(); sheet(c.song.title, c.song.artist, `<div class="pick"><button data-go="edit-${c.song.id}">Edit song</button><button data-act="addto">Add to a setlist</button><button data-act="copychart">Copy chart in this key</button>${c.set ? '' : '<button data-act="dupsong">Duplicate song</button><button data-act="delsong">Delete song</button>'}</div>`); },
+  copychart() { const c = current(), sh = prefs.mode === 'concert' ? c.key : c.shape; closeSheet(); copy(M.toText(c.song, shown(c), [c.song.title, c.song.artist, prefs.mode === 'numbers' ? 'Numbers' : 'Key: ' + sh + (sh !== c.key ? ` (capo ${c.capo}, sounds in ${c.key})` : ''), c.song.tempo && 'Tempo: ' + c.song.tempo].filter(Boolean).join('\n')), 'Chart copied.'); },
+  async dupsong() { const c = current(), id = newId(); closeSheet(); if (await put('songs', id, { ...strip(c.song), title: c.song.title + ' (copy)' })) go('song-' + id); },
+  delsong() { closeSheet(); del('songs', route.id); },
+  addto() { const c = current(); sheet('Add to a setlist', `${c.song.title} in ${c.key}${c.capo ? ', capo ' + c.capo : ''}`, `<div class="pick">${sortedSets().map(s => `<button data-addset="${s.id}"><span>${esc(s.name)}</span><small>${esc(fmtDate(s.date))}</small></button>`).join('')}<button data-addset="">New setlist</button></div>`); },
+  async newset() { const id = newId(); if (await put('sets', id, { name: 'New setlist', date: '', items: [] })) { go('set-' + id); $('s-name')?.select(); } },
+  setmore() { sheet(sets.get(route.id).name, '', '<div class="pick"><button data-act="copyset">Copy list for the team</button><button data-act="dupset">Duplicate setlist</button><button data-act="delset">Delete setlist</button></div>'); },
+  copyset() { const st = sets.get(route.id); closeSheet(); copy([st.name, st.date && fmtDate(st.date), '', ...(st.items || []).map((it, i) => { const s = songs.get(it.sid), c = s && ctxOf(s, it, ''); return `${i + 1}. ${s?.title || it.title}${c ? ` (${c.key}${c.capo ? ', capo ' + c.capo : ''})` : ''}`; })].filter(x => x !== false && x != null).join('\n'), 'Setlist copied.'); },
+  async dupset() { const st = sets.get(route.id), id = newId(); closeSheet(); if (await put('sets', id, { ...st, name: st.name + ' (copy)', date: '', items: (st.items || []).map(x => ({ ...x, uid: newId() })) })) go('set-' + id); },
+  delset() { closeSheet(); del('sets', route.id); },
+  pick() { sheet('Add songs', 'Tap each song to add it.', `<input id="pickq" type="search" placeholder="Search songs" aria-label="Search songs"><div class="pick" id="picks">${pickRows('')}</div>`); $('pickq').oninput = e => $('picks').innerHTML = pickRows(e.target.value); },
+  import() { sheet('Import songs', '', '<div class="pick"><button data-act="pco"><span>From Planning Center<br><small>Choose songs from your church’s library</small></span></button><button data-act="files"><span>From files<br><small>ChordPro, OnSong text, plain text or a backup</small></span></button></div>'); },
+  files() { closeSheet(); $('file').value = ''; $('file').click(); }, backup, pco: openPco, pcogo: importPco, pcostop() { pco.stop = true; },
+  pcoall() { const l = pcoShown(), on = l.some(x => !pco.sel.has(x.id)); l.forEach(x => on ? pco.sel.add(x.id) : pco.sel.delete(x.id)); drawPco(); },
+  async hymns() { for (const h of HYMNS) if (!await put('songs', newId(), h)) return; const s = [...songs.values()].find(x => x.title === 'Amazing Grace'); if (s) go('song-' + s.id); },
+  saveedit: saveEdit, canceledit() { draft = null; store.set('draft', null); go(route.id ? 'song-' + route.id : 'songs'); }
+};
+document.addEventListener('click', async e => {
+  const b = e.target.closest('button'); if (!b || b.disabled) return; const d = b.dataset;
+  if (d.go) { closeSheet(); go(d.go); }
+  else if (d.act) act[d.act]?.();
+  else if (d.jump) jumpTo(d.jump);
+  else if (d.key) { closeSheet(); setKC(d.key, current().capo); }
+  else if (d.capo) { closeSheet(); setKC(current().key, +d.capo); }
+  else if (d.mv) moveItem(d.uid, +d.mv);
+  else if (d.pref) { prefs[d.pref] = d.v === 'true' ? true : d.v === 'false' ? false : d.pref === 'cols' ? +d.v : d.v; savePrefs(); b.parentNode.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === b)); paintPage(); renderChart(); }
+  else if (d.add) { const st = sets.get(route.id), s = songs.get(d.add); if (await put('sets', st.id, { ...st, items: [...(st.items || []), uidItem(s)] })) toast(`Added ${s.title}.`); }
+  else if ('addset' in d) {
+    const c = current(), it = { ...uidItem(c.song), key: c.key, capo: c.capo }, st = sets.get(d.addset), id = st?.id || newId(); closeSheet();
+    if (await put('sets', id, st ? { ...st, items: [...(st.items || []), it] } : { name: 'New setlist', date: '', items: [it] })) toast('Added to ' + (st?.name || 'New setlist') + '.', 'Open', () => go('set-' + id));
+  }
+});
+$('file').onchange = e => importFiles([...e.target.files]);
+$('search').oninput = $('tag').onchange = renderList;
+$('sort').value = prefs.sort; $('sort').onchange = e => { prefs.sort = e.target.value; savePrefs(); renderList(); };
+document.addEventListener('input', e => { if (e.target.id === 'speed') { prefs.speed = +e.target.value; savePrefs(); } });
+addEventListener('dragover', e => e.preventDefault()); addEventListener('drop', e => { e.preventDefault(); if (e.dataTransfer.files.length) importFiles([...e.dataTransfer.files]); });
+// Bluetooth page-turn pedals send arrow or page keys.
+addEventListener('keydown', e => {
+  if (!$('scroller') || $('sheet').open || e.ctrlKey || e.metaKey || e.altKey || /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
+  const on = e.target.tagName === 'BUTTON', k = e.key;
+  if (['PageDown', 'ArrowRight', 'ArrowDown'].includes(k)) page(1); else if (['PageUp', 'ArrowLeft', 'ArrowUp'].includes(k)) page(-1);
+  else if (k === ' ' && !on) act.scroll(); else return; e.preventDefault();
+});
+
+// ---------- start ----------
+async function connect() {
+  const timer = setTimeout(() => { slow = true; renderList(); }, 10000);
+  window.claude?.use('downloads').then(d => dl = d, () => { });
+  db = await window.claude?.use('db').catch(() => null) ?? null;
+  if (!db) { clearTimeout(timer); dead = 'Songs can’t be opened in this view. Sign in to Claude and open the page there.'; render(); return; }
+  // Songs load in title ranges, so a big library never depends on one oversized read.
+  const C = db.collection('songs'), cuts = ['F', 'J', 'P', 'T'];
+  const parts = [C.where('title', '<', cuts[0]), ...cuts.map((c, i) => i < cuts.length - 1 ? C.where('title', '>=', c).where('title', '<', cuts[i + 1]) : C.where('title', '>=', c))].map(q => ['songs', songs, q.limit(1000)]);
+  parts.push(['sets', sets, db.collection('sets')]);
+  const seen = parts.map(() => new Set()), sure = parts.map(() => false);
+  parts.forEach(([kind, map, q], n) => q.onSnapshot(sn => {
+    const now = new Set(sn.docs.map(d => d.id));
+    for (const id of seen[n]) if (!now.has(id) && !seen.some((x, m) => m !== n && parts[m][0] === kind && x.has(id))) map.delete(id);
+    seen[n] = now; sn.docs.forEach(d => map.set(d.id, { ...d.data(), id: d.id })); if (sn.docs.length) gotAny = true;
+    if (!sn.metadata.fromCache) { sure[n] = true; loaded[kind] = parts.every((x, m) => x[0] !== kind || sure[m]); if (sure.every(Boolean)) { clearTimeout(timer); slow = false; } }
+    render();
+  }, () => { clearTimeout(timer); dead = 'The connection to your songbook was lost. Reload the page to continue.'; render(); }));
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) metro.ear?.ctx.resume(); }); addEventListener('pagehide', () => metro.stop());
+if (Date.now() - store.get('micask', 0) < 60000) { store.set('micask', 0); setTimeout(() => toast('If you allowed the microphone, open the bpm button and tap Listen and follow again.'), 1200); }
+const start = d => { draft = d?.draft || store.get('draft', null); route = parseHash(); render(); connect(); };
+const hot = window.claude?.hot; hot?.snapshot?.(() => ({ draft })); hot?.ready ? hot.ready(start) : start(hot?.data ?? {});
+}
