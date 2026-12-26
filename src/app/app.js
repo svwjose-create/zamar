@@ -610,9 +610,11 @@ const MT = 'https://www.multitracks.com/songs/', PRACTICE = {
   'what a beautiful name': MT + 'Hillsong-Worship/Let-There-Be-Light/What-a-Beautiful-Name/rehearsalmix/'
 };
 const webLink = t => { try { const u = new URL((/https?:\/\/\S+/i.exec(t) || [/^[\w-]+(\.[\w-]+)+(\/\S*)?$/.test(t.trim()) ? 'https://' + t.trim() : ''])[0]); return /^https?:$/.test(u.protocol) ? u.href : ''; } catch { return ''; } };
+// MultiTracks' search leads to a song's sales page; its practice page is the same address ending in rehearsalmix.
+const practicePage = u => { try { const x = new URL(u), m = /(^|\.)multitracks\.com$/.test(x.hostname) && /^\/songs\/[^/]+\/[^/]+\/(?!(?:rehearsalmix|multitracks|overview|propresenter)(?:\/|$))[^/]+(?=\/|$)/i.exec(x.pathname); return m ? x.origin + m[0] + '/rehearsalmix/' : u; } catch { return u; } };
 // A link saved by hand comes first, then the one attached to the song in Planning Center, for this setlist or the newest one that has it.
 const planLink = (s, it) => it?.practice || sortedSets().flatMap(x => x.items || []).find(x => x.sid === s.id && x.practice)?.practice;
-function practiceLink(s, it) { const p = planLink(s, it), own = webLink(s.practice || ''), found = PRACTICE[s.title.trim().toLowerCase()] || ''; return own || p?.kind === 'mt' && webLink(p.url) || found || webLink(p?.url || ''); }
+function practiceLink(s, it) { const p = planLink(s, it), own = webLink(s.practice || ''), found = PRACTICE[s.title.trim().toLowerCase()] || ''; return practicePage(own || p?.kind === 'mt' && webLink(p.url) || found || webLink(p?.url || '')); }
 function drawPractice(c) {
   const a = $('b-prac'), url = practiceLink(c.song, c.item); if (!a) return;
   if (url && !partsOf(c)) a.href = url; else a.removeAttribute('href');
@@ -669,7 +671,7 @@ const player = {
 addEventListener('hashchange', () => { if (player.ctx && current()?.ctx !== player.ctx) player.close(); });
 function practiceSheet() {
   const c = current(), s = c.song, url = practiceLink(s, c.item);
-  sheet('Practice link', s.title, `<p class="mute">Open this song’s RehearsalMix page on MultiTracks, copy its address, and paste it here. After that, Practice goes straight there.</p>
+  sheet('Practice link', s.title, `<p class="mute">Tap Search MultiTracks, open this song, copy its address, and paste it here. Zamar takes you to its practice page from then on.</p>
   <label>Link<input id="p-link" type="url" inputmode="url" autocapitalize="off" autocomplete="off" placeholder="https://www.multitracks.com/songs/…" value="${esc(url)}"></label>
   <div class="row"><button class="solid" data-act="savepractice">Save link</button><a class="btn" target="_blank" rel="noopener" href="${esc(MT + '?s=' + encodeURIComponent(s.title.replace(/\s*\(.*?\)/g, '')))}">Search MultiTracks</a></div>`);
 }
