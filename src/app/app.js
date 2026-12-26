@@ -617,16 +617,35 @@ const planLink = (s, it) => it?.practice || sortedSets().flatMap(x => x.items ||
 function practiceLink(s, it) { const p = planLink(s, it), own = webLink(s.practice || ''), found = PRACTICE[s.title.trim().toLowerCase()] || ''; return practicePage(own || p?.kind === 'mt' && webLink(p.url) || found || webLink(p?.url || '')); }
 function drawPractice(c) {
   const a = $('b-prac'), url = practiceLink(c.song, c.item); if (!a) return;
-  if (url && !partsOf(c)) a.href = url; else a.removeAttribute('href');
+  if (url && !partsOf(c) && !unknown(c)) a.href = url; else a.removeAttribute('href');
   if (player.ctx && player.ctx !== c.ctx) player.close();
 }
 // The recordings Planning Center has for this song, from this setlist or the newest one that has them.
-function partsOf(c) { const it = c.item?.parts?.length ? c.item : sortedSets().flatMap(x => x.items || []).find(x => x.sid === c.song.id && x.parts?.length); return window.Planning?.on && !Planning.get().lost && it ? { list: it.parts, key: it.pkey } : null; }
+function partsOf(c) { const it = c.item?.parts?.length ? c.item : sortedSets().flatMap(x => x.items || []).find(x => x.sid === c.song.id && x.parts?.length); return !linked() ? null : it ? { list: it.parts, key: it.pkey } : looked.get(c.song.id + c.key) || null; }
+// Songs that were never scheduled are looked up in the church's Planning Center library when Practice is tapped.
+const linked = () => !!window.Planning?.on && !Planning.get().lost, looked = new Map();
+function sameSong(s) {
+  const full = t => (t || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ''), used = new Set(sortedSets().flatMap(x => x.items || []).filter(i => i.sid === s.id && i.psong).map(i => i.psong)); if (/^pc\d+$/.test(s.id)) used.add(s.id.slice(2));
+  return list => list.map(x => ({ ...x, n: used.has(x.id) ? 9 : s.ccli && x.ccli === String(s.ccli) ? 6 : !plain(s.title) || plain(x.title) !== plain(s.title) ? 0 : full(x.title) === full(s.title) ? 3 : 1 })).filter(x => x.n).sort((a, b) => b.n - a.n);
+}
+// Worth a look unless it was already looked up, or the plan it came from has only a link for it.
+const unknown = c => linked() && !looked.has(c.song.id + c.key) && !(c.item?.parts && practiceLink(c.song, c.item));
+let looking = '';
+async function lookUp(c) {
+  const id = c.song.id + c.key, b = $('b-prac'); if (looking === id) return; looking = id; if (b) b.textContent = 'Looking…'; let r = null, bad = '';
+  try { r = await Planning.find(sameSong(c.song), { who: words(c.song.artist), key: c.key }); looked.set(id, r); } catch (e) { bad = e.code; }
+  if (looking === id) looking = ''; if ($('b-prac')) $('b-prac').textContent = 'Practice';
+  const now = current(); if (!now || now.ctx !== c.ctx || now.key !== c.key || pen || $('sheet').open) return; drawPractice(now);
+  if (r) return player.open(now);
+  const link = practiceLink(now.song, now.item), why = bad === 'offline' ? 'Planning Center didn’t answer. Check the internet and try again.' : bad === 'signin' ? 'Planning Center needs you to sign in again. Go to Setlists, then Planning Center.' : 'Your church has no recordings of this song in Planning Center.';
+  if (!link && !bad) { practiceSheet(); return toast(why); }
+  sheet('Practice', now.song.title, `<p>${why}</p>${link ? `<div class="row"><a class="btn solid" target="_blank" rel="noopener" href="${esc(link)}">Open the practice page</a></div>` : ''}`);
+}
 // Plays a recording under the chart, so the music and the words are on screen together.
 const player = {
   ctx: '', el: null, list: [], n: 0, a: null, b: null, tries: 0, job: 0,
   open(c) {
-    const p = partsOf(c); this.close(); this.ctx = c.ctx; this.list = p.list; this.key = p.key; this.link = practiceLink(c.song, c.item);
+    const p = partsOf(c); this.close(); this.ctx = c.ctx; this.list = p.list; this.key = p.key; this.src = p.from || ''; this.link = practiceLink(c.song, c.item);
     const last = store.get('part', ''), own = this.list.findIndex(x => /acoustic|\bAG\b/i.test(x.name)); this.n = Math.max(0, last ? this.list.findIndex(x => x.name === last) : own);
     const el = this.el = new Audio(); el.preload = 'auto'; el.preservesPitch = el.webkitPreservesPitch = true;
     for (const t of ['play', 'pause', 'timeupdate', 'durationchange', 'waiting', 'playing', 'canplay', 'ended']) el.addEventListener(t, () => { if (this.el === el) this.draw(t); });
@@ -645,7 +664,7 @@ const player = {
     if (job !== this.job || this.el !== el) return; this.from = new URL(url).hostname;
     el.src = url; el.defaultPlaybackRate = el.playbackRate = this.rate || 1; $('pl-go').disabled = false;
     if (at) el.addEventListener('loadedmetadata', () => { el.currentTime = Math.min(at, el.duration || at); }, { once: true });
-    this.say(this.key && this.key !== current()?.key ? `This recording is in ${esc(this.key)}. Your chart is in ${esc(current()?.key)}.` : '');
+    this.say(this.key && this.key !== current()?.key ? `This recording is in ${esc(this.key)}. Your chart is in ${esc(current()?.key)}.` : this.src ? `From Planning Center: ${esc(this.src)}` : '');
     if (play) el.play().catch(() => { }); else el.load();
   },
   failed() { if (this.ready && this.tries++ < 1) return this.load(true); this.stuck(`This one doesn’t play inside Zamar (${esc(this.from)}).`); }, // an address can run out part way through
@@ -908,7 +927,7 @@ const act = {
   finger() { prefs.pen.finger = !prefs.pen.finger; store.set('pencil', true); savePrefs(); renderChart(); penBar(); },
   hand() { prefs.hand = prefs.hand === false; savePrefs(); renderChart(); $('scroller').scrollTop = 0; }, inkretry() { const k = current().song.ink; inkBad.delete(k); getInk(k); renderChart(); },
   plgo() { player.go(); }, plback() { player.el.currentTime = Math.max(player.a || 0, player.el.currentTime - 5); }, plloop() { player.loop(); }, plrate() { player.speed(); }, plclose() { player.close(); },
-  practice() { const c = current(); if (player.ctx) return player.close(); if (partsOf(c)) { if (navigator.onLine === false) return toast('Practice recordings need the internet.'); if (auto) stopScroll(); return player.open(c); } const url = practiceLink(c.song, c.item); if (!url) return practiceSheet(); if (auto) stopScroll(); toast(navigator.onLine === false ? 'Practice recordings need the internet.' : /multitracks\.com/.test(url) ? `On MultiTracks, choose the key of ${c.key}.` : `You’re playing this in ${c.key}.`); },
+  practice() { const c = current(); if (player.ctx) return player.close(); if (partsOf(c)) { if (navigator.onLine === false) return toast('Practice recordings need the internet.'); if (auto) stopScroll(); return player.open(c); } if (unknown(c) && navigator.onLine !== false) { if (auto) stopScroll(); return lookUp(c); } const url = practiceLink(c.song, c.item); if (!url) return practiceSheet(); if (auto) stopScroll(); toast(navigator.onLine === false ? 'Practice recordings need the internet.' : /multitracks\.com/.test(url) ? `On MultiTracks, choose the key of ${c.key}.` : `You’re playing this in ${c.key}.`); },
   practicelink: practiceSheet,
   plans() { planSheet(); }, plancheck() { syncPlans(true); }, async planleave() { await PL.leave(); plans.news = []; planSheet(); toast('Disconnected. Your setlists are still here.'); },
   async planjoin() { const id = $('p-client').value.trim(); if (!/^[\w-]{20,}$/.test(id)) return toast('Paste the whole Client ID first.'); if (navigator.onLine === false) return toast('Signing in needs the internet.'); await PL.connect(id); },

@@ -76,6 +76,39 @@
       return { id: String(f.id), name: name.replace(/\.\w+$/, ''), at: self.startsWith(API + '/services/v2/') ? self.slice(API.length + 13) : 'attachments/' + f.id, score: (off ? -50 : 0) + (mine?.test(name) ? 40 : /original|full mix/i.test(name) ? 20 : 0) + level };
     }).filter(x => x && !seen.has(x.name) && seen.add(x.name)).sort((a, b) => b.score - a.score || a.name.localeCompare(b.name, undefined, { numeric: true })).map(({ score, ...x }) => x);
   }
+  // The church's whole song list, kept for a day so that finding a song is quick.
+  const LIST = 'wsb.pcsongs';
+  async function library(newer) {
+    let was = null; try { was = JSON.parse(localStorage.getItem(LIST)); } catch { }
+    if (was && Date.now() - was.at < (newer ? 600000 : 86400000)) return was.list;
+    const list = (await all('songs')).data.map(s => ({ id: String(s.id), title: s.attributes.title || '', ccli: String(s.attributes.ccli_number || '') }));
+    try { localStorage.setItem(LIST, JSON.stringify({ at: Date.now(), list })); } catch { } return list;
+  }
+  // Recordings for any song in the church's library. match(list) gives the songs it could be, best first; q has the artist's words and the key.
+  async function find(match, q) {
+    const PC = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 }, pitch = k => k ? (PC[k[0]] + (k[1] === '#' ? 1 : k[1] === 'b' ? 11 : 0)) % 12 + (/m$/.test(k) ? 12 : 0) : -1;
+    const kind = e => { if (e.code !== 'denied') throw e; return { data: [], included: [] }; };
+    let songs = match(await library()); if (!songs.length) songs = match(await library(true));
+    let spare = null;
+    for (const song of songs.slice(0, 3)) {
+      const base = `songs/${song.id}/arrangements`, got = await all(base + '?include=keys').catch(kind), tries = [];
+      for (const [n, arr] of got.data.entries()) {
+        const ids = (arr.relationships?.keys?.data || []).map(k => String(k.id)); let keys = got.included.filter(k => k.type === 'Key' && (ids.includes(String(k.id)) || rel(k, 'arrangement') === String(arr.id)));
+        if (!keys.length) keys = (await all(`${base}/${arr.id}/keys`).catch(kind)).data;
+        const own = (arr.attributes.name || '').toLowerCase().split(/[^\p{L}\p{N}]+/u).some(w => q.who.has(w));
+        for (const key of keys) { const sound = Music.validKey(key.attributes.starting_key) || ''; tries.push({ arr, key, sound, score: (own ? 4 : 0) + (pitch(sound) === pitch(q.key) ? 3 : 0) - n / 100 }); }
+      }
+      const files = new Map(), of = (at, id) => { if (!files.has(at)) files.set(at, all(at + '/attachments').then(x => x.data, e => kind(e).data).then(l => l.map(f => rel(f, 'attachable') ? f : { ...f, relationships: { ...f.relationships, attachable: { data: { id } } } }))); return files.get(at); };
+      for (const t of tries.sort((a, b) => b.score - a.score).slice(0, 8)) {
+        const at = `${base}/${t.arr.id}`, [whole, keyed] = await Promise.all([of(at, String(t.arr.id)), of(`${at}/keys/${t.key.id}`, String(t.key.id))]);
+        const item = { arr: { id: String(t.arr.id) }, key: { id: String(t.key.id) }, sound: t.sound }, made = l => ({ list: parts(l, item, 'Acoustic Guitar'), key: t.sound, from: [song.title, t.arr.attributes.name].filter(Boolean).join(', ') });
+        if (parts(keyed, item, '').length) return made([...keyed, ...whole]);
+        // Only a full mix, which stays in the key its name gives.
+        const mix = made(whole); if (mix.list.length && !spare) { const said = Music.validKey(/\(([A-G][b#]?m?)\)/.exec(mix.list[0].name)?.[1] || ''); spare = { ...mix, key: said || t.sound }; }
+      }
+    }
+    return spare;
+  }
   // The address a recording plays from. Planning Center makes a fresh one each time it is asked.
   async function listen(x) {
     let j; try { j = await read(x.at + '/open', true, 'POST'); } catch (e) { if (e.code !== 'denied' || x.at === 'attachments/' + x.id) throw e; j = await read(`attachments/${x.id}/open`, true, 'POST'); }
@@ -90,7 +123,7 @@
     });
   }
   async function leave() {
-    const me = get(); set({ id: me.id }); if (me.refresh) fetch(API + '/oauth/revoke', { method: 'POST', body: new URLSearchParams({ client_id: me.id, token: me.refresh }) }).catch(() => { });
+    const me = get(); set({ id: me.id }); localStorage.removeItem(LIST); if (me.refresh) fetch(API + '/oauth/revoke', { method: 'POST', body: new URLSearchParams({ client_id: me.id, token: me.refresh }) }).catch(() => { });
   }
-  window.Planning = { home, get, connect, landing, finish, accepted, songsIn, leave, pick, listen, get on() { return !!get().refresh; }, note(x) { set({ ...get(), ...x }); } };
+  window.Planning = { home, get, connect, landing, finish, accepted, songsIn, leave, pick, listen, find, get on() { return !!get().refresh; }, note(x) { set({ ...get(), ...x }); } };
 })();
