@@ -609,17 +609,92 @@ const MT = 'https://www.multitracks.com/songs/', PRACTICE = {
   'what a beautiful name': MT + 'Hillsong-Worship/Let-There-Be-Light/What-a-Beautiful-Name/rehearsalmix/'
 };
 const webLink = t => { try { const u = new URL((/https?:\/\/\S+/i.exec(t) || [/^[\w-]+(\.[\w-]+)+(\/\S*)?$/.test(t.trim()) ? 'https://' + t.trim() : ''])[0]); return /^https?:$/.test(u.protocol) ? u.href : ''; } catch { return ''; } };
-const practiceLink = s => webLink(s.practice || '') || PRACTICE[s.title.trim().toLowerCase()] || '';
+// A link saved by hand comes first, then the one attached to the song in Planning Center, for this setlist or the newest one that has it.
+const planLink = (s, it) => it?.practice || sortedSets().flatMap(x => x.items || []).find(x => x.sid === s.id && x.practice)?.practice;
+function practiceLink(s, it) { const p = planLink(s, it), own = webLink(s.practice || ''), found = PRACTICE[s.title.trim().toLowerCase()] || ''; return own || p?.kind === 'mt' && webLink(p.url) || found || webLink(p?.url || ''); }
 function drawPractice(c) {
-  const a = $('b-prac'), url = practiceLink(c.song); if (!a) return;
+  const a = $('b-prac'), url = practiceLink(c.song, c.item); if (!a) return;
   if (url) a.href = url; else a.removeAttribute('href');
 }
 function practiceSheet() {
-  const s = current().song, url = practiceLink(s);
+  const c = current(), s = c.song, url = practiceLink(s, c.item);
   sheet('Practice link', s.title, `<p class="mute">Open this song’s RehearsalMix page on MultiTracks, copy its address, and paste it here. After that, Practice goes straight there.</p>
   <label>Link<input id="p-link" type="url" inputmode="url" autocapitalize="off" autocomplete="off" placeholder="https://www.multitracks.com/songs/…" value="${esc(url)}"></label>
   <div class="row"><button class="solid" data-act="savepractice">Save link</button><a class="btn" target="_blank" rel="noopener" href="${esc(MT + '?s=' + encodeURIComponent(s.title.replace(/\s*\(.*?\)/g, '')))}">Search MultiTracks</a></div>`);
 }
+
+// ---------- accepted plans from Planning Center ----------
+const PL = window.Planning, plans = { busy: false, last: 0, news: [] };
+const words = t => new Set((t || '').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(w => w.length > 2 && !['and', 'the', 'worship', 'music', 'feat'].includes(w)));
+// The songbook's own copy of a Planning Center song: the one used for it before, or the best match by title, artist and CCLI number.
+function ownSong(x) {
+  const a = x.song.attributes, id = x.song.id, used = sortedSets().flatMap(s => s.items || []).find(i => i.psong === id && songs.has(i.sid)); if (used) return songs.get(used.sid);
+  const full = t => (t || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ''), title = a.title || x.title, who = words([a.author, x.arr.attributes.name, ...(title.match(/\([^)]*\)/g) || [])].join(' '));
+  let best = null, top = 0;
+  for (const s of songs.values()) {
+    const same = a.ccli_number && String(s.ccli) === String(a.ccli_number); if (!same && plain(s.title) !== plain(title)) continue;
+    const n = 1 + (M.chordsOf(s.body).length ? 8 : 0) + (s.ink ? 4 : 0) + (same ? 6 : 0) + ([...words(s.artist)].some(w => who.has(w)) ? 6 : 0) + (full(s.title) === full(title) ? 3 : 0) + (s.id === 'pc' + id ? 1 : 0);
+    if (n > top) { top = n; best = s; }
+  }
+  return best;
+}
+// Turns one accepted plan into its setlist. A setlist already here keeps every choice made on it: keys, capo, added and removed songs.
+function planSet(p, list) {
+  const id = 'pcplan' + p.plan, old = sets.get(id), seen = new Set(old?.pc?.seen), sig = JSON.stringify(list.map(x => [x.id, x.song.id, x.sound])), fresh = [], taken = new Set();
+  let items = list.map(x => {
+    let was = old?.items.find(i => i.pci === x.id && i.psong === x.song.id), s = was && songs.get(was.sid) || !was && (ownSong(x) || fresh.find(f => f.id === 'pc' + x.song.id));
+    if (!was && s) was = old?.items.find(i => !i.pci && i.sid === s.id && !taken.has(i.uid));
+    if (was) { taken.add(was.uid); const moved = was.pkey && x.sound && was.pkey !== x.sound; return { ...was, ...(moved ? { key: x.sound, capo: s && x.sound === s.key ? s.capo || 0 : 0 } : {}), pci: x.id, psong: x.song.id, pkey: x.sound, practice: x.practice || was.practice || null }; }
+    if (seen.has(x.id) && old?.items.every(i => i.pci !== x.id)) return null; // taken off by hand
+    if (!s) { s = { ...blank(), ...M.planningCenterSong(x.song, { data: [{ attributes: x.arr.attributes, relationships: { keys: { data: [{ id: x.key.id }] } } }], included: [{ type: 'Key', id: x.key.id, attributes: x.key.attributes }] }), id: 'pc' + x.song.id }; fresh.push(s); }
+    const key = x.sound || s.key; return { uid: newId(), sid: s.id, title: s.title, key, capo: key === s.key ? s.capo || 0 : 0, pci: x.id, psong: x.song.id, pkey: x.sound, practice: x.practice || null };
+  }).filter(Boolean);
+  if (old && old.pc?.sig === sig) items = old.items.map(i => items.find(n => n.uid === i.uid) || i); // same plan as before, so the order here stands
+  else if (old) old.items.forEach((i, n) => { if (i.pci || taken.has(i.uid)) return; const at = items.findIndex(x => x.uid === old.items[n - 1]?.uid); items.splice(at < 0 && n ? items.length : at + 1, 0, i); });
+  const set = { ...(old || { name: p.name }), date: p.date, items, pc: { sig, seen: [...new Set([...seen, ...list.map(x => x.id)])] } }; delete set.id;
+  return { id, set, fresh, isNew: !old, changed: !old || JSON.stringify([old.date, old.items, old.pc]) !== JSON.stringify([set.date, set.items, set.pc]) };
+}
+async function syncPlans(asked) {
+  if (!PL?.on || plans.busy || !loaded.songs || !loaded.sets || !db?.bulk) return;
+  if (!asked && (pen || route.v === 'play' || ['new', 'edit'].includes(route.v) || !navigator.onLine || PL.get().lost || Date.now() - plans.last < 600000)) return; // never while playing, writing or editing
+  plans.busy = true; plans.last = Date.now(); plans.news = []; planBar(); let bad = '', skipped = 0; const made = [], gone = store.get('plansdone', {});
+  try {
+    for (const p of await PL.accepted()) {
+      if (gone[p.plan] && !sets.has('pcplan' + p.plan)) continue; // its setlist was deleted here on purpose
+      let list; try { list = await PL.songsIn(p); } catch (e) { if (e.code !== 'denied') throw e; skipped++; continue; }
+      if (!list.length) { plans.news.push(`${p.name}, ${fmtDate(p.date)}: no songs chosen yet`); continue; }
+      if (pen || !asked && route.v === 'play') { plans.last = 0; break; }
+      const r = planSet(p, list), now = Date.now(), none = r.set.items.filter(i => songs.has(i.sid) ? !practiceLink(songs.get(i.sid), i) : !i.practice).length;
+      if (r.changed) { await db.bulk([...r.fresh.map(({ id, _hay, ...s }) => ['songs/' + id, { ...s, updated: now }]), ['sets/' + r.id, { ...r.set, updated: now }]]); made.push(r); }
+      gone[p.plan] = 1; store.set('plansdone', gone);
+      plans.news.push(`${r.set.name}, ${fmtDate(p.date)}: ${r.set.items.length} ${r.set.items.length === 1 ? 'song' : 'songs'} ready${r.fresh.length ? `, ${r.fresh.length} new to Zamar` : ''}${none ? `, ${none} without a practice link` : ''}`);
+    }
+    if (skipped) plans.news.push(`${skipped === 1 ? 'One plan' : skipped + ' plans'} couldn’t be opened with your Planning Center login`);
+    PL.note({ checked: Date.now() });
+  } catch (e) { bad = planWhy(e); if (e.code === 'offline') plans.last = 0; }
+  plans.busy = false; planBar(bad);
+  const one = made.find(r => r.isNew) || made[0]; if (one && !$('p-plans')) toast(`${one.set.name}, ${fmtDate(one.set.date)} ${one.isNew ? 'is ready' : 'was updated'}.`, 'Open', () => go('set-' + one.id));
+}
+const planWhy = e => ({ offline: 'Planning Center couldn’t be reached. Check the internet and try again.', client: 'Planning Center didn’t accept that Client ID. Check that you copied all of it, and that the application type is Public.', declined: 'You didn’t give Zamar permission, so nothing was connected.', signin: 'Planning Center needs you to sign in again.', denied: 'Your Planning Center login can’t open your schedule.' }[e?.code] || (e?.code ? why(e) : 'Something went wrong. Try again.'));
+function planBar(bad) {
+  const el = $('p-plans'); if (!el) return; const at = PL.get().checked;
+  el.innerHTML = plans.busy ? 'Checking your schedule…' : (bad ? `<b>${esc(bad)}</b><br>` : plans.news.length ? plans.news.map(esc).join('<br>') + '<br>' : at ? 'No accepted plans are coming up.<br>' : '') + (at ? `<small>Last checked ${esc(new Date(at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }))}</small>` : '');
+}
+function planSheet(bad, code) {
+  const me = PL.get();
+  if (code) return sheet('Almost connected', '', `<p>You’re signed in to Planning Center. Copy this code, open Zamar from your home screen, tap <b>Setlists</b>, then <b>Planning Center</b>, and paste it there.</p><textarea id="copybox" rows="3" readonly>${esc(code)}</textarea><div class="row"><button class="solid" data-act="plancopy">Copy code</button></div>`);
+  if (PL.on && !me.lost) { sheet('Planning Center', 'Connected', `<p>When you accept an invite, Zamar makes its setlist and practice links the next time you open the app with internet.</p><p id="p-plans" role="status"></p><div class="row"><button class="solid" data-act="plancheck">Check now</button><button data-act="planleave">Disconnect</button></div>`); return planBar(bad); }
+  sheet('Planning Center', me.lost ? 'Sign in again' : 'Not connected', `${bad ? `<p><b>${esc(bad)}</b></p>` : ''}<p>Connect once, and each plan you accept becomes a setlist here. Zamar only reads your schedule and songs. Your sign-in stays on this device.</p>
+  <label>Client ID<input id="p-client" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" value="${esc(me.id || '')}"></label><div class="row"><button class="solid" data-act="planjoin">Sign in to Planning Center</button></div>
+  ${me.pend ? `<label>Code, if you were given one<input id="p-code" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false"></label><div class="row"><button data-act="plancode">Use code</button></div>` : ''}
+  <p class="mute">The Client ID comes from Planning Center’s developer page. When it asks for a redirect or callback address, use:<br><b style="user-select:all;-webkit-user-select:all">${esc(PL.home)}</b></p>`);
+}
+async function planLanding() {
+  if (!PL) return; let r; try { r = await PL.landing(); } catch (e) { return planSheet(planWhy(e)); }
+  if (r?.code) return planSheet('', r.code); if (r) { go('sets'); planSheet(); for (let i = 0; i < 40 && !(loaded.songs && loaded.sets); i++) await new Promise(ok => setTimeout(ok, 250)); return syncPlans(true); }
+  setTimeout(syncPlans, 2500);
+}
+if (PL) { document.addEventListener('visibilitychange', () => { if (!document.hidden) setTimeout(syncPlans, 1500); }); addEventListener('online', () => setTimeout(syncPlans, 1500)); addEventListener('hashchange', () => setTimeout(syncPlans, 1500)); }
 
 // ---------- import and backup ----------
 // A tempo file ({ songId: [bpm, time] }) fills in songs that have no tempo and touches nothing else.
@@ -779,9 +854,13 @@ const act = {
   write: startWrite, endwrite() { endWrite(); }, undo() { undoPen('undo', 'redo'); }, redo() { undoPen('redo', 'undo'); }, pensize() { prefs.pen.big = !prefs.pen.big; savePrefs(); penBar(); }, oldink: oldInk,
   finger() { prefs.pen.finger = !prefs.pen.finger; store.set('pencil', true); savePrefs(); renderChart(); penBar(); },
   hand() { prefs.hand = prefs.hand === false; savePrefs(); renderChart(); $('scroller').scrollTop = 0; }, inkretry() { const k = current().song.ink; inkBad.delete(k); getInk(k); renderChart(); },
-  practice() { const c = current(); if (!practiceLink(c.song)) return practiceSheet(); if (auto) stopScroll(); toast(navigator.onLine === false ? 'Practice recordings need the internet.' : `On MultiTracks, choose the key of ${c.key}.`); },
+  practice() { const c = current(); const url = practiceLink(c.song, c.item); if (!url) return practiceSheet(); if (auto) stopScroll(); toast(navigator.onLine === false ? 'Practice recordings need the internet.' : /multitracks\.com/.test(url) ? `On MultiTracks, choose the key of ${c.key}.` : `You’re playing this in ${c.key}.`); },
   practicelink: practiceSheet,
-  async savepractice() { const c = current(), t = $('p-link').value.trim(), url = webLink(t); if (t && !url) return toast('That doesn’t look like a web link. Copy the whole address and try again.'); const { practice, ...s } = c.song; if (await put('songs', c.song.id, url ? { ...s, practice: url } : s)) { closeSheet(); toast(url ? 'Saved. Tap Practice to open it.' : practiceLink(s) ? 'Back to the link that came with Zamar.' : 'Link removed.'); } },
+  plans() { planSheet(); }, plancheck() { syncPlans(true); }, async planleave() { await PL.leave(); plans.news = []; planSheet(); toast('Disconnected. Your setlists are still here.'); },
+  async planjoin() { const id = $('p-client').value.trim(); if (!/^[\w-]{20,}$/.test(id)) return toast('Paste the whole Client ID first.'); if (navigator.onLine === false) return toast('Signing in needs the internet.'); await PL.connect(id); },
+  async plancode() { try { await PL.finish($('p-code').value); } catch (e) { return planSheet(planWhy(e)); } planSheet(); syncPlans(true); },
+  async plancopy() { const t = $('copybox'); try { await navigator.clipboard.writeText(t.value); toast('Copied. Now open Zamar from your home screen.'); } catch { t.select(); } },
+  async savepractice() { const c = current(), t = $('p-link').value.trim(), url = webLink(t); if (t && !url) return toast('That doesn’t look like a web link. Copy the whole address and try again.'); const { practice, ...s } = c.song; if (await put('songs', c.song.id, url ? { ...s, practice: url } : s)) { closeSheet(); toast(url ? 'Saved. Tap Practice to open it.' : practiceLink(s, c.item) ? 'Back to the link that came with Zamar.' : 'Link removed.'); } },
   stage() { prefs.stage = !prefs.stage; savePrefs(); render(); },
   more() { const c = current(); sheet(c.song.title, c.song.artist, `<div class="pick"><button data-go="edit-${c.song.id}">Edit song</button><button data-act="addto">Add to a setlist</button><button data-act="oldink">Earlier handwriting</button><button data-act="practicelink">Practice link</button><button data-act="copychart">Copy chart in this key</button>${c.set ? '' : '<button data-act="dupsong">Duplicate song</button><button data-act="delsong">Delete song</button>'}</div>`); },
   copychart() { const c = current(), sh = prefs.mode === 'concert' ? c.key : c.shape; closeSheet(); copy(M.toText(c.song, shown(c), [c.song.title, c.song.artist, prefs.mode === 'numbers' ? 'Numbers' : 'Key: ' + sh + (sh !== c.key ? ` (capo ${c.capo}, sounds in ${c.key})` : ''), c.song.tempo && 'Tempo: ' + c.song.tempo].filter(Boolean).join('\n')), 'Chart copied.'); },
@@ -849,6 +928,6 @@ async function connect() {
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) metro.ear?.ctx.resume(); }); addEventListener('pagehide', () => metro.stop());
 if (Date.now() - store.get('micask', 0) < 60000) { store.set('micask', 0); setTimeout(() => toast('If you allowed the microphone, start the metronome and tap Listen again.'), 1200); }
-const start = d => { draft = d?.draft || store.get('draft', null); route = parseHash(); render(); connect(); };
+const start = d => { draft = d?.draft || store.get('draft', null); route = parseHash(); render(); connect(); planLanding(); };
 const hot = window.claude?.hot; hot?.snapshot?.(() => ({ draft })); hot?.ready ? hot.ready(start) : start(hot?.data ?? {});
 }

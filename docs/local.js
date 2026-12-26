@@ -1,5 +1,5 @@
 // Zamar on this device. Songs, setlists and handwriting live in this browser's own database (IndexedDB);
-// nothing is ever sent anywhere. This file stands in for the online version's storage.
+// they are never sent anywhere. This file stands in for the online version's storage.
 (() => {
   const mem = new Map(), subs = []; let conn = null, loaded = null;
   const fail = (code, e) => Object.assign(new Error(String(e?.message || code)), { code });
