@@ -185,6 +185,10 @@ body.inmain #side{display:none}body:not(.inmain) #main{display:none}
 #flash #hear[aria-pressed=true]{background:#fff;color:#1d1016}
 @media(max-width:480px){#play{gap:6px}#play>*{padding:0 2px;font-size:14px}#play>.duo{flex:2.2}.duo #b-metro{min-width:0;padding:0 4px;gap:2px;font-size:14px}.duo #b-tempo{width:32px}}
 
+#player{flex:none;padding:8px 16px;background:var(--tint);border-top:1px solid var(--line);display:grid;gap:4px}#player[hidden]{display:none}
+#player .r{display:flex;gap:8px;align-items:center}#player button{flex:none;padding:0 12px;white-space:nowrap}#pl-go{width:52px;padding:0;display:grid;place-items:center}#pl-part{flex:1;min-width:0;width:0}#pl-bar{flex:1;accent-color:var(--wine2);min-width:0;height:32px;padding:0}#pl-at,#pl-end{font-size:14px;font-variant-numeric:tabular-nums;min-width:2.6em}#pl-msg{font-size:14px;margin:0}
+@media(max-width:480px){#player{padding:6px 10px}#player .r{gap:5px}#player button{padding:0 7px;font-size:14px}#pl-go{width:40px}#player .icon{width:36px}}
+
 @font-face{font-family:"Hanken Grotesk";font-weight:100 900;src:url(hanken-grotesk.woff2) format("woff2")}
 #app{padding:env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);background:var(--wine)}
 /* newer iPads fade the strip just under the clock, so start below it */

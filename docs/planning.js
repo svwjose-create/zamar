@@ -1,5 +1,5 @@
 // Zamar's own connection to Planning Center. The person signs in on Planning Center's page; the sign-in stays in this
-// browser. Zamar only ever reads: which plans were accepted, their songs and keys, and the links to practice recordings.
+// browser. Zamar changes nothing there: it reads which plans were accepted, their songs and keys, and opens practice recordings.
 (() => {
   const API = 'https://api.planningcenteronline.com', KEY = 'wsb.pc';
   const get = () => { try { return JSON.parse(localStorage.getItem(KEY)) || {}; } catch { return {}; } }, set = v => localStorage.setItem(KEY, JSON.stringify(v));
@@ -31,13 +31,13 @@
   }
   let renewing = null;
   const renew = () => renewing ||= token({ grant_type: 'refresh_token', refresh_token: get().refresh }).catch(e => { if (e.code === 'signin' || e.code === 'client') set({ ...get(), lost: true }); throw e; }).finally(() => { renewing = null; });
-  async function read(path, again = true) {
+  async function read(path, again = true, method = 'GET') {
     const me = get(); if (!me.refresh && !me.access || me.lost) throw fail('signin');
     if (me.until < Date.now() + 60000) await renew();
-    let r; try { r = await fetch(API + '/services/v2/' + path, { headers: { Authorization: 'Bearer ' + get().access } }); } catch (e) { r = null; }
+    let r; try { r = await fetch(API + '/services/v2/' + path, { method, headers: { Authorization: 'Bearer ' + get().access } }); } catch (e) { r = null; }
     // A refused sign-in can look like a lost connection to the browser, so renew once before giving up.
-    if (!r || r.status === 401) { if (!again || !navigator.onLine) throw fail(r ? 'signin' : 'offline'); await renew(); return read(path, false); }
-    if (r.status === 429 && again) { await new Promise(ok => setTimeout(ok, Math.min(20, +r.headers.get('Retry-After') || 5) * 1000)); return read(path, false); }
+    if (!r || r.status === 401) { if (!again || !navigator.onLine) throw fail(r ? 'signin' : 'offline'); await renew(); return read(path, false, method); }
+    if (r.status === 429 && again) { await new Promise(ok => setTimeout(ok, Math.min(20, +r.headers.get('Retry-After') || 5) * 1000)); return read(path, false, method); }
     if (!r.ok) throw fail(r.status === 403 || r.status === 404 ? 'denied' : 'offline'); return r.json();
   }
   async function all(path) {
@@ -66,16 +66,31 @@
     }
     return best && { url: best.url, kind: best.kind };
   }
+  // Every recording that goes with this song in this key, the player's own part first.
+  function parts(files, item, part) {
+    const mine = PARTS.find(p => p[0].test(part))?.[1], seen = new Set();
+    return files.map(f => {
+      const a = f.attributes, at = rel(f, 'attachable'), level = at && at === item.key.id ? 2 : at && at === item.arr.id ? 1 : 0, name = a.filename || a.display_name || '';
+      if (!level || !(/\.(m4a|mp3|aac|wav)$/i.test(name) || /audio/i.test(`${a.content_type} ${a.filetype}`))) return null;
+      const said = Music.validKey(/\(([A-G][b#]?m?)\)/.exec(name)?.[1] || ''), off = said && item.sound && said !== item.sound, self = String(f.links?.self || '');
+      return { id: String(f.id), name: name.replace(/\.\w+$/, ''), at: self.startsWith(API + '/services/v2/') ? self.slice(API.length + 13) : 'attachments/' + f.id, score: (off ? -50 : 0) + (mine?.test(name) ? 40 : /original|full mix/i.test(name) ? 20 : 0) + level };
+    }).filter(x => x && !seen.has(x.name) && seen.add(x.name)).sort((a, b) => b.score - a.score || a.name.localeCompare(b.name, undefined, { numeric: true })).map(({ score, ...x }) => x);
+  }
+  // The address a recording plays from. Planning Center makes a fresh one each time it is asked.
+  async function listen(x) {
+    let j; try { j = await read(x.at + '/open', true, 'POST'); } catch (e) { if (e.code !== 'denied' || x.at === 'attachments/' + x.id) throw e; j = await read(`attachments/${x.id}/open`, true, 'POST'); }
+    const url = j.data?.attributes?.attachment_url || ''; if (!host(url)) throw fail('denied'); return url;
+  }
   async function songsIn(p) {
     const base = `service_types/${p.type}/plans/${p.plan}/`, [list, files] = await Promise.all([all(base + 'items?include=song,arrangement,key'), all(base + 'all_attachments').then(x => x.data, e => { if (e.code !== 'denied') throw e; return []; })]);
     const inc = new Map(list.included.map(x => [x.type + x.id, x])), of = (i, t) => { const id = rel(i, t.toLowerCase()); return inc.get(t + id) || { id, attributes: {} }; };
     return list.data.filter(i => i.attributes.item_type === 'song' && rel(i, 'song')).sort((a, b) => a.attributes.sequence - b.attributes.sequence).map(i => {
       const item = { id: String(i.id), title: i.attributes.title || '', song: of(i, 'Song'), arr: of(i, 'Arrangement'), key: of(i, 'Key') };
-      item.sound = Music.validKey(item.key.attributes.starting_key) || Music.validKey((i.attributes.key_name || '').split(/[\s(]/)[0]) || ''; item.practice = pick(files, item, p.part); return item;
+      item.sound = Music.validKey(item.key.attributes.starting_key) || Music.validKey((i.attributes.key_name || '').split(/[\s(]/)[0]) || ''; item.practice = pick(files, item, p.part); item.parts = parts(files, item, p.part); return item;
     });
   }
   async function leave() {
     const me = get(); set({ id: me.id }); if (me.refresh) fetch(API + '/oauth/revoke', { method: 'POST', body: new URLSearchParams({ client_id: me.id, token: me.refresh }) }).catch(() => { });
   }
-  window.Planning = { home, get, connect, landing, finish, accepted, songsIn, leave, pick, get on() { return !!get().refresh; }, note(x) { set({ ...get(), ...x }); } };
+  window.Planning = { home, get, connect, landing, finish, accepted, songsIn, leave, pick, listen, get on() { return !!get().refresh; }, note(x) { set({ ...get(), ...x }); } };
 })();

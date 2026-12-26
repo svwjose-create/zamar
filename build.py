@@ -55,7 +55,7 @@ js = swap((app / 'app.js').read_text(), [
 html = (app / 'index.html').read_text()
 html = re.sub(r'<meta name="claude:search".*?>\n', '', html); html = re.sub(r'<link rel="stylesheet" href="https://fonts.*?>\n', '', html)
 html = swap(html, [
-    ('<meta name="viewport" content="width=device-width, initial-scale=1">', """<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' https://api.planningcenteronline.com; object-src 'none'; base-uri 'none'; form-action 'none'">
+    ('<meta name="viewport" content="width=device-width, initial-scale=1">', """<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob: https:; connect-src 'self' https://api.planningcenteronline.com; object-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="description" content="Zamar, a chord and setlist app for worship musicians that works without internet.">
 <meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes">

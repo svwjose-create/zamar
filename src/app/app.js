@@ -166,6 +166,7 @@ function mountSong(c) {
     <div id="flash" hidden></div>
     <div id="scroller" class="scrolls" tabindex="0" aria-label="Chord chart"><div id="chart"></div></div>
     <div id="changed" hidden><span></span><button data-act="resetkc">Reset</button><button class="solid" data-act="savekc">${p ? 'Save to setlist' : 'Save to song'}</button></div>
+    <div id="player" role="group" aria-label="Practice recording" hidden></div>
     <div id="dock">      <div id="play"><button id="b-scroll" data-act="scroll" aria-pressed="false">Scroll</button><span class="duo"><button id="b-metro" data-act="metrogo" aria-pressed="false"><i></i><span id="v-bpm"></span></button><button id="b-tempo" data-act="metro" aria-label="Tempo and metronome settings" title="Tempo and metronome settings">${ico(I.down)}</button></span><button data-act="display">Display</button><button data-act="write">Write</button><a class="btn" id="b-prac" role="button" tabindex="0" data-act="practice" target="_blank" rel="noopener">Practice</a></div><div id="pens" role="toolbar" aria-label="Writing tools" hidden></div></div>`;
   if (metro.id !== c.ctx) { if (!metro.ear) metro.stop(); metro.id = c.ctx; metro.mine = ''; metro.bpm = c.song.tempo || 80; metro.shift = 0; metro.heard = false; metro.ear?.tracker.reset(c.song.tempo || 0); }
   metro.beats = parseInt(c.song.time, 10) || 4;
@@ -614,8 +615,58 @@ const planLink = (s, it) => it?.practice || sortedSets().flatMap(x => x.items ||
 function practiceLink(s, it) { const p = planLink(s, it), own = webLink(s.practice || ''), found = PRACTICE[s.title.trim().toLowerCase()] || ''; return own || p?.kind === 'mt' && webLink(p.url) || found || webLink(p?.url || ''); }
 function drawPractice(c) {
   const a = $('b-prac'), url = practiceLink(c.song, c.item); if (!a) return;
-  if (url) a.href = url; else a.removeAttribute('href');
+  if (url && !partsOf(c)) a.href = url; else a.removeAttribute('href');
+  if (player.ctx && player.ctx !== c.ctx) player.close();
 }
+// The recordings Planning Center has for this song, from this setlist or the newest one that has them.
+function partsOf(c) { const it = c.item?.parts?.length ? c.item : sortedSets().flatMap(x => x.items || []).find(x => x.sid === c.song.id && x.parts?.length); return window.Planning?.on && !Planning.get().lost && it ? { list: it.parts, key: it.pkey } : null; }
+// Plays a recording under the chart, so the music and the words are on screen together.
+const player = {
+  ctx: '', el: null, list: [], n: 0, a: null, b: null, tries: 0, job: 0,
+  open(c) {
+    const p = partsOf(c); this.close(); this.ctx = c.ctx; this.list = p.list; this.key = p.key; this.link = practiceLink(c.song, c.item);
+    const last = store.get('part', ''), own = this.list.findIndex(x => /acoustic|\bAG\b/i.test(x.name)); this.n = Math.max(0, last ? this.list.findIndex(x => x.name === last) : own);
+    const el = this.el = new Audio(); el.preload = 'auto'; el.preservesPitch = el.webkitPreservesPitch = true;
+    for (const t of ['play', 'pause', 'timeupdate', 'durationchange', 'waiting', 'playing', 'canplay', 'ended']) el.addEventListener(t, () => { if (this.el === el) this.draw(t); });
+    el.addEventListener('error', () => { if (this.el === el && el.getAttribute('src')) this.failed(); });
+    $('player').hidden = false;
+    $('player').innerHTML = `<div class="r"><button id="pl-go" data-act="plgo" aria-label="Play">${ico(I.play)}</button><select id="pl-part" aria-label="Which recording">${this.list.map((x, i) => `<option value="${i}" ${i === this.n ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select><button data-act="plback" aria-label="Back 5 seconds">−5s</button><button id="pl-loop" data-act="plloop" aria-pressed="false">Loop</button><button id="pl-rate" data-act="plrate" aria-label="Speed">100%</button><button class="icon" data-act="plclose" aria-label="Close player">${ico(I.x)}</button></div>
+      <div class="r"><span id="pl-at">0:00</span><input id="pl-bar" type="range" min="0" max="1000" value="0" aria-label="Place in the song"><span id="pl-end"></span></div><p id="pl-msg" role="status"></p>`;
+    $('pl-part').onchange = e => { this.n = +e.target.value; store.set('part', this.list[this.n].name); this.tries = 0; this.load(!el.paused); };
+    $('pl-bar').oninput = e => { if (el.duration) el.currentTime = e.target.value / 1000 * el.duration; };
+    this.tries = 0; this.load(false);
+  },
+  say(html) { if ($('pl-msg')) { $('pl-msg').innerHTML = html; $('pl-msg').hidden = !html; } },
+  async load(play, at = this.el.currentTime || 0) {
+    const el = this.el, job = ++this.job; this.ready = false; el.pause(); this.say('Getting the recording…'); $('pl-go').disabled = true; let url;
+    try { url = await Planning.listen(this.list[this.n]); } catch (e) { if (job === this.job) this.stuck(e.code === 'offline' ? 'The recording needs the internet.' : e.code === 'signin' ? 'Planning Center needs you to sign in again. Go to Setlists, then Planning Center.' : 'Planning Center wouldn’t open this recording.'); return; }
+    if (job !== this.job || this.el !== el) return; this.from = new URL(url).hostname;
+    el.src = url; el.defaultPlaybackRate = el.playbackRate = this.rate || 1; $('pl-go').disabled = false;
+    if (at) el.addEventListener('loadedmetadata', () => { el.currentTime = Math.min(at, el.duration || at); }, { once: true });
+    this.say(this.key && this.key !== current()?.key ? `This recording is in ${esc(this.key)}. Your chart is in ${esc(current()?.key)}.` : '');
+    if (play) el.play().catch(() => { }); else el.load();
+  },
+  failed() { if (this.ready && this.tries++ < 1) return this.load(true); this.stuck(`This one doesn’t play inside Zamar (${esc(this.from)}).`); }, // an address can run out part way through
+  stuck(t) { $('pl-go') && ($('pl-go').disabled = true); this.say(`${t} Try another part${this.link ? `, or <a target="_blank" rel="noopener" href="${esc(this.link)}">open the practice page</a>` : ''}.`); },
+  draw(t) {
+    const el = this.el, f = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`; if (!$('pl-go')) return;
+    if (t === 'canplay') this.ready = true;
+    if (this.b !== null && !el.paused && (el.currentTime >= this.b || el.currentTime < this.a - .5)) el.currentTime = this.a;
+    if (t === 'ended' && this.b !== null) { el.currentTime = this.a; el.play().catch(() => { }); }
+    if (t !== 'timeupdate') { $('pl-go').innerHTML = ico(el.paused ? I.play : 'M7 5h4v14H7zM13 5h4v14h-4z'); $('pl-go').setAttribute('aria-label', el.paused ? 'Play' : 'Pause'); }
+    $('pl-at').textContent = f(el.currentTime); if (isFinite(el.duration)) { $('pl-end').textContent = f(el.duration); if (document.activeElement !== $('pl-bar') || !el.paused) $('pl-bar').value = el.currentTime / el.duration * 1000; }
+  },
+  go() { const el = this.el; if (el.paused) el.play().catch(() => { }); else el.pause(); },
+  loop() {
+    const t = this.el.currentTime, b = $('pl-loop');
+    if (this.a === null) { this.a = t; b.textContent = 'Set end'; toast('Loop starts here. Tap Set end where it should stop.'); }
+    else if (this.b === null) { if (t < this.a + 1) return toast('Play a little further first, then tap Set end.'); this.b = t; b.textContent = 'Looping'; b.setAttribute('aria-pressed', 'true'); this.el.currentTime = this.a; }
+    else { this.a = this.b = null; b.textContent = 'Loop'; b.setAttribute('aria-pressed', 'false'); }
+  },
+  speed() { const s = [1, .9, .8, .7, .6, .5]; this.rate = s[(s.indexOf(this.rate || 1) + 1) % s.length]; this.el.playbackRate = this.el.defaultPlaybackRate = this.rate; $('pl-rate').textContent = Math.round(this.rate * 100) + '%'; },
+  close() { this.job++; const el = this.el; this.el = null; this.ctx = ''; this.a = this.b = null; this.rate = 1; if (el) { el.pause(); el.removeAttribute('src'); el.load(); } if ($('player')) { $('player').hidden = true; $('player').innerHTML = ''; } }
+};
+addEventListener('hashchange', () => { if (player.ctx && current()?.ctx !== player.ctx) player.close(); });
 function practiceSheet() {
   const c = current(), s = c.song, url = practiceLink(s, c.item);
   sheet('Practice link', s.title, `<p class="mute">Open this song’s RehearsalMix page on MultiTracks, copy its address, and paste it here. After that, Practice goes straight there.</p>
@@ -644,10 +695,10 @@ function planSet(p, list) {
   let items = list.map(x => {
     let was = old?.items.find(i => i.pci === x.id && i.psong === x.song.id), s = was && songs.get(was.sid) || !was && (ownSong(x) || fresh.find(f => f.id === 'pc' + x.song.id));
     if (!was && s) was = old?.items.find(i => !i.pci && i.sid === s.id && !taken.has(i.uid));
-    if (was) { taken.add(was.uid); const moved = was.pkey && x.sound && was.pkey !== x.sound; return { ...was, ...(moved ? { key: x.sound, capo: s && x.sound === s.key ? s.capo || 0 : 0 } : {}), pci: x.id, psong: x.song.id, pkey: x.sound, practice: x.practice || was.practice || null }; }
+    if (was) { taken.add(was.uid); const moved = was.pkey && x.sound && was.pkey !== x.sound; return { ...was, ...(moved ? { key: x.sound, capo: s && x.sound === s.key ? s.capo || 0 : 0 } : {}), pci: x.id, psong: x.song.id, pkey: x.sound, practice: x.practice || was.practice || null, parts: x.parts?.length ? x.parts : was.parts || [] }; }
     if (seen.has(x.id) && old?.items.every(i => i.pci !== x.id)) return null; // taken off by hand
     if (!s) { s = { ...blank(), ...M.planningCenterSong(x.song, { data: [{ attributes: x.arr.attributes, relationships: { keys: { data: [{ id: x.key.id }] } } }], included: [{ type: 'Key', id: x.key.id, attributes: x.key.attributes }] }), id: 'pc' + x.song.id }; fresh.push(s); }
-    const key = x.sound || s.key; return { uid: newId(), sid: s.id, title: s.title, key, capo: key === s.key ? s.capo || 0 : 0, pci: x.id, psong: x.song.id, pkey: x.sound, practice: x.practice || null };
+    const key = x.sound || s.key; return { uid: newId(), sid: s.id, title: s.title, key, capo: key === s.key ? s.capo || 0 : 0, pci: x.id, psong: x.song.id, pkey: x.sound, practice: x.practice || null, parts: x.parts || [] };
   }).filter(Boolean);
   if (old && old.pc?.sig === sig) items = old.items.map(i => items.find(n => n.uid === i.uid) || i); // same plan as before, so the order here stands
   else if (old) old.items.forEach((i, n) => { if (i.pci || taken.has(i.uid)) return; const at = items.findIndex(x => x.uid === old.items[n - 1]?.uid); items.splice(at < 0 && n ? items.length : at + 1, 0, i); });
@@ -854,7 +905,8 @@ const act = {
   write: startWrite, endwrite() { endWrite(); }, undo() { undoPen('undo', 'redo'); }, redo() { undoPen('redo', 'undo'); }, pensize() { prefs.pen.big = !prefs.pen.big; savePrefs(); penBar(); }, oldink: oldInk,
   finger() { prefs.pen.finger = !prefs.pen.finger; store.set('pencil', true); savePrefs(); renderChart(); penBar(); },
   hand() { prefs.hand = prefs.hand === false; savePrefs(); renderChart(); $('scroller').scrollTop = 0; }, inkretry() { const k = current().song.ink; inkBad.delete(k); getInk(k); renderChart(); },
-  practice() { const c = current(); const url = practiceLink(c.song, c.item); if (!url) return practiceSheet(); if (auto) stopScroll(); toast(navigator.onLine === false ? 'Practice recordings need the internet.' : /multitracks\.com/.test(url) ? `On MultiTracks, choose the key of ${c.key}.` : `You’re playing this in ${c.key}.`); },
+  plgo() { player.go(); }, plback() { player.el.currentTime = Math.max(player.a || 0, player.el.currentTime - 5); }, plloop() { player.loop(); }, plrate() { player.speed(); }, plclose() { player.close(); },
+  practice() { const c = current(); if (player.ctx) return player.close(); if (partsOf(c)) { if (navigator.onLine === false) return toast('Practice recordings need the internet.'); if (auto) stopScroll(); return player.open(c); } const url = practiceLink(c.song, c.item); if (!url) return practiceSheet(); if (auto) stopScroll(); toast(navigator.onLine === false ? 'Practice recordings need the internet.' : /multitracks\.com/.test(url) ? `On MultiTracks, choose the key of ${c.key}.` : `You’re playing this in ${c.key}.`); },
   practicelink: practiceSheet,
   plans() { planSheet(); }, plancheck() { syncPlans(true); }, async planleave() { await PL.leave(); plans.news = []; planSheet(); toast('Disconnected. Your setlists are still here.'); },
   async planjoin() { const id = $('p-client').value.trim(); if (!/^[\w-]{20,}$/.test(id)) return toast('Paste the whole Client ID first.'); if (navigator.onLine === false) return toast('Signing in needs the internet.'); await PL.connect(id); },
