@@ -166,7 +166,7 @@ function mountSong(c) {
     <div id="flash" hidden></div>
     <div id="scroller" class="scrolls" tabindex="0" aria-label="Chord chart"><div id="chart"></div></div>
     <div id="changed" hidden><span></span><button data-act="resetkc">Reset</button><button class="solid" data-act="savekc">${p ? 'Save to setlist' : 'Save to song'}</button></div>
-    <div id="dock">      <div id="play"><button id="b-scroll" data-act="scroll" aria-pressed="false">Scroll</button><span class="duo"><button id="b-metro" data-act="metrogo" aria-pressed="false"><i></i><span id="v-bpm"></span></button><button id="b-tempo" data-act="metro" aria-label="Tempo and metronome settings" title="Tempo and metronome settings">${ico(I.down)}</button></span><button data-act="display">Display</button><button data-act="write">Write</button></div><div id="pens" role="toolbar" aria-label="Writing tools" hidden></div></div>`;
+    <div id="dock">      <div id="play"><button id="b-scroll" data-act="scroll" aria-pressed="false">Scroll</button><span class="duo"><button id="b-metro" data-act="metrogo" aria-pressed="false"><i></i><span id="v-bpm"></span></button><button id="b-tempo" data-act="metro" aria-label="Tempo and metronome settings" title="Tempo and metronome settings">${ico(I.down)}</button></span><button data-act="display">Display</button><button data-act="write">Write</button><a class="btn" id="b-prac" role="button" tabindex="0" data-act="practice" target="_blank" rel="noopener">Practice</a></div><div id="pens" role="toolbar" aria-label="Writing tools" hidden></div></div>`;
   if (metro.id !== c.ctx) { if (!metro.ear) metro.stop(); metro.id = c.ctx; metro.mine = ''; metro.bpm = c.song.tempo || 80; metro.shift = 0; metro.heard = false; metro.ear?.tracker.reset(c.song.tempo || 0); }
   metro.beats = parseInt(c.song.time, 10) || 4;
   metro.draw();
@@ -345,7 +345,7 @@ function renderChart() {
   ch.innerHTML = (writing ? '' : inkBar(c)) + (sheetOf ? note + Ink.page(sheetOf, c.song.body, ch => M.isChord(ch) ? fn(ch) : ch, prefs.mode === 'shapes' && c.capo ? `${c.key} (capo ${c.capo}, play ${c.shape})` : c.key, writing) : (!M.chordsOf(c.song.body).length ? `<p class="nochords"><span>${c.song.body.trim() ? 'This song has lyrics but no chords yet.' : 'This song has no words or chords yet.'}</span><button data-go="edit-${c.song.id}">Add chords</button></p>` : '') + note + M.parse(c.song.body).map(s => `<section data-l="${esc(s.label)}" class="${/^chorus|^refrain|^coro\b|^(final|last) chorus/i.test(s.label) ? 'cho' : ''}">${s.label ? `<h3>${esc(s.label)}</h3>` : ''}${s.lines.map(l => lineHtml(l, fn)).join('')}</section>`).join(''))
     + (c.song.copyright || c.song.ccli ? `<p class="cr">${esc([c.song.copyright, c.song.ccli && 'CCLI ' + c.song.ccli].filter(Boolean).join(' · '))}</p>` : '');
   $('v-key').textContent = $('s-key').textContent = c.key; $('v-capo').textContent = c.capo || 'None'; $('s-capo').textContent = c.capo ? 'Capo ' + c.capo : 'No capo'; metro.show();
-  if (writing) drawPick(); applyFit(); $('changed').hidden = !c.changed;
+  drawPractice(c); if (writing) drawPick(); applyFit(); $('changed').hidden = !c.changed;
   $('changed').firstElementChild.textContent = `Changed on this device only. Saved as ${c.base.key}${c.base.capo ? ', capo ' + c.base.capo : ', no capo'}.`;
   document.querySelector('[data-act="capo-"]').disabled = c.capo <= 0; document.querySelector('[data-act="capo+"]').disabled = c.capo >= 11;
 }
@@ -600,6 +600,27 @@ const metro = {
   set(b) { this.bpm = Math.max(30, Math.min(260, Math.round(b))); this.ear?.tracker.steer(this.bpm); this.show(); }
 };
 
+// ---------- practice ----------
+// Each song can keep one link to its rehearsal recording. These pages were looked up ahead of time; a link saved on the song wins.
+const MT = 'https://www.multitracks.com/songs/', PRACTICE = {
+  'hark the herald': MT + 'Jeremy-Camp/Christmas-God-With-Us/Hark-The-Herald-Angels-Sing/rehearsalmix/',
+  'savior of the world': MT + 'Mack-Brock/Savior-of-the-World/Savior-of-the-World/rehearsalmix/',
+  'crowns down': MT + 'Gateway-Worship/Crowns-Down-(Live)/Crowns-Down/rehearsalmix/',
+  'what a beautiful name': MT + 'Hillsong-Worship/Let-There-Be-Light/What-a-Beautiful-Name/rehearsalmix/'
+};
+const webLink = t => { try { const u = new URL((/https?:\/\/\S+/i.exec(t) || [/^[\w-]+(\.[\w-]+)+(\/\S*)?$/.test(t.trim()) ? 'https://' + t.trim() : ''])[0]); return /^https?:$/.test(u.protocol) ? u.href : ''; } catch { return ''; } };
+const practiceLink = s => webLink(s.practice || '') || PRACTICE[s.title.trim().toLowerCase()] || '';
+function drawPractice(c) {
+  const a = $('b-prac'), url = practiceLink(c.song); if (!a) return;
+  if (url) a.href = url; else a.removeAttribute('href');
+}
+function practiceSheet() {
+  const s = current().song, url = practiceLink(s);
+  sheet('Practice link', s.title, `<p class="mute">Open this song’s RehearsalMix page on MultiTracks, copy its address, and paste it here. After that, Practice goes straight there.</p>
+  <label>Link<input id="p-link" type="url" inputmode="url" autocapitalize="off" autocomplete="off" placeholder="https://www.multitracks.com/songs/…" value="${esc(url)}"></label>
+  <div class="row"><button class="solid" data-act="savepractice">Save link</button><a class="btn" target="_blank" rel="noopener" href="${esc(MT + '?s=' + encodeURIComponent(s.title.replace(/\s*\(.*?\)/g, '')))}">Search MultiTracks</a></div>`);
+}
+
 // ---------- import and backup ----------
 // A tempo file ({ songId: [bpm, time] }) fills in songs that have no tempo and touches nothing else.
 async function addTempos(list) {
@@ -758,8 +779,11 @@ const act = {
   write: startWrite, endwrite() { endWrite(); }, undo() { undoPen('undo', 'redo'); }, redo() { undoPen('redo', 'undo'); }, pensize() { prefs.pen.big = !prefs.pen.big; savePrefs(); penBar(); }, oldink: oldInk,
   finger() { prefs.pen.finger = !prefs.pen.finger; store.set('pencil', true); savePrefs(); renderChart(); penBar(); },
   hand() { prefs.hand = prefs.hand === false; savePrefs(); renderChart(); $('scroller').scrollTop = 0; }, inkretry() { const k = current().song.ink; inkBad.delete(k); getInk(k); renderChart(); },
+  practice() { const c = current(); if (!practiceLink(c.song)) return practiceSheet(); if (auto) stopScroll(); toast(navigator.onLine === false ? 'Practice recordings need the internet.' : `On MultiTracks, choose the key of ${c.key}.`); },
+  practicelink: practiceSheet,
+  async savepractice() { const c = current(), t = $('p-link').value.trim(), url = webLink(t); if (t && !url) return toast('That doesn’t look like a web link. Copy the whole address and try again.'); const { practice, ...s } = c.song; if (await put('songs', c.song.id, url ? { ...s, practice: url } : s)) { closeSheet(); toast(url ? 'Saved. Tap Practice to open it.' : practiceLink(s) ? 'Back to the link that came with Zamar.' : 'Link removed.'); } },
   stage() { prefs.stage = !prefs.stage; savePrefs(); render(); },
-  more() { const c = current(); sheet(c.song.title, c.song.artist, `<div class="pick"><button data-go="edit-${c.song.id}">Edit song</button><button data-act="addto">Add to a setlist</button><button data-act="oldink">Earlier handwriting</button><button data-act="copychart">Copy chart in this key</button>${c.set ? '' : '<button data-act="dupsong">Duplicate song</button><button data-act="delsong">Delete song</button>'}</div>`); },
+  more() { const c = current(); sheet(c.song.title, c.song.artist, `<div class="pick"><button data-go="edit-${c.song.id}">Edit song</button><button data-act="addto">Add to a setlist</button><button data-act="oldink">Earlier handwriting</button><button data-act="practicelink">Practice link</button><button data-act="copychart">Copy chart in this key</button>${c.set ? '' : '<button data-act="dupsong">Duplicate song</button><button data-act="delsong">Delete song</button>'}</div>`); },
   copychart() { const c = current(), sh = prefs.mode === 'concert' ? c.key : c.shape; closeSheet(); copy(M.toText(c.song, shown(c), [c.song.title, c.song.artist, prefs.mode === 'numbers' ? 'Numbers' : 'Key: ' + sh + (sh !== c.key ? ` (capo ${c.capo}, sounds in ${c.key})` : ''), c.song.tempo && 'Tempo: ' + c.song.tempo].filter(Boolean).join('\n')), 'Chart copied.'); },
   async dupsong() { const c = current(), id = newId(); closeSheet(); if (await put('songs', id, { ...strip(c.song), title: c.song.title + ' (copy)' })) go('song-' + id); },
   delsong() { closeSheet(); del('songs', route.id); },
@@ -777,7 +801,7 @@ const act = {
   saveedit: saveEdit, canceledit() { draft = null; store.set('draft', null); go(route.id ? 'song-' + route.id : 'songs'); }
 };
 document.addEventListener('click', async e => {
-  const b = e.target.closest('button'); if (!b || b.disabled) return; const d = b.dataset;
+  const b = e.target.closest('button,a[data-act]'); if (!b || b.disabled) return; const d = b.dataset;
   if (d.go) { closeSheet(); go(d.go); }
   else if (d.act) act[d.act]?.();
   else if (d.jump) jumpTo(d.jump); else if (d.pen) { prefs.pen.tool = d.pen; if (PENS.some(x => x[0] === d.pen)) prefs.pen.ink = d.pen; pick([]); if (d.pen === 'move' && !store.get('movehint', false)) { store.set('movehint', true); toast('Touch your writing and drag it. To move only part of it, or more of it, draw a circle around that first.'); } savePrefs(); penBar(); } else if (d.oldink) bringBack(+d.oldink);
