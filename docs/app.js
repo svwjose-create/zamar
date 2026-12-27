@@ -164,10 +164,10 @@ function mountSong(c) {
       <div class="step"><button class="pm" data-act="capo-" aria-label="Capo down one fret">−</button><button class="val" data-act="capos"><span>Capo</span><strong id="v-capo"></strong></button><button class="pm" data-act="capo+" aria-label="Capo up one fret">+</button></div></div></div></div>
     ${order.length ? `<div id="order" aria-label="Song order">${order.map(o => `<button data-jump="${esc(o)}">${esc(o)}</button>`).join('')}</div>` : ''}
     <div id="flash" hidden></div>
-    <div id="scroller" class="scrolls" tabindex="0" aria-label="Chord chart"><div id="chart"></div></div>
+    <div id="scroller" class="scrolls" tabindex="0" aria-label="Chord chart"><div id="paper"><div id="chart"></div><div id="notes"></div></div></div>
     <div id="changed" hidden><span></span><button data-act="resetkc">Reset</button><button class="solid" data-act="savekc">${p ? 'Save to setlist' : 'Save to song'}</button></div>
     <div id="player" role="group" aria-label="Practice recording" hidden></div>
-    <div id="dock">      <div id="play"><button id="b-scroll" data-act="scroll" aria-pressed="false">Scroll</button><span class="duo"><button id="b-metro" data-act="metrogo" aria-pressed="false"><i></i><span id="v-bpm"></span></button><button id="b-tempo" data-act="metro" aria-label="Tempo and metronome settings" title="Tempo and metronome settings">${ico(I.down)}</button></span><button data-act="display">Display</button><button data-act="write">Write</button><a class="btn" id="b-prac" role="button" tabindex="0" data-act="practice" target="_blank" rel="noopener">Practice</a></div><div id="pens" role="toolbar" aria-label="Writing tools" hidden></div></div>`;
+    <div id="dock">      <div id="play"><button id="b-scroll" data-act="scroll" aria-pressed="false">Scroll</button><span class="duo"><button id="b-metro" data-act="metrogo" aria-pressed="false"><i></i><span id="v-bpm"></span></button><button id="b-tempo" data-act="metro" aria-label="Tempo and metronome settings" title="Tempo and metronome settings">${ico(I.down)}</button></span><button data-act="display">Display</button><button class="roomy" data-act="addnote">Note</button><button data-act="write">Write</button><a class="btn" id="b-prac" role="button" tabindex="0" data-act="practice" target="_blank" rel="noopener">Practice</a></div><div id="pens" role="toolbar" aria-label="Writing tools" hidden></div></div>`;
   if (metro.id !== c.ctx) { if (!metro.ear) metro.stop(); metro.id = c.ctx; metro.mine = ''; metro.bpm = c.song.tempo || 80; metro.shift = 0; metro.heard = false; metro.ear?.tracker.reset(c.song.tempo || 0); }
   metro.beats = parseInt(c.song.time, 10) || 4;
   metro.draw();
@@ -341,15 +341,121 @@ function renderChart() {
   const c = current(); if (!c || !$('chart')) return;
   const fn = shown(c), ch = $('chart');
   ch.style.setProperty('--size', prefs.size + 'px'); if (c.song.ink) getInk(c.song.ink); c.set?.items.forEach(x => { const k = songs.get(x.sid)?.ink; if (k) getInk(k); });
-  const writing = pen?.song === c.song.id, sheetOf = writing ? pen.doc : inkOn(c) && inks.get(c.song.ink), note = c.song.notes ? `<section data-l=""><div class="sticky">${esc(c.song.notes)}</div></section>` : '';
+  const writing = pen?.song === c.song.id, sheetOf = writing ? pen.doc : inkOn(c) && inks.get(c.song.ink), note = topNote(c.song);
   ch.className = sheetOf ? writing ? 'hand writing' + (prefs.pen.finger ? ' finger' : '') : 'hand' : prefs.cols === 2 ? 'two' : '';
-  ch.innerHTML = (writing ? '' : inkBar(c)) + (sheetOf ? note + Ink.page(sheetOf, c.song.body, ch => M.isChord(ch) ? fn(ch) : ch, prefs.mode === 'shapes' && c.capo ? `${c.key} (capo ${c.capo}, play ${c.shape})` : c.key, writing) : (!M.chordsOf(c.song.body).length ? `<p class="nochords"><span>${c.song.body.trim() ? 'This song has lyrics but no chords yet.' : 'This song has no words or chords yet.'}</span><button data-go="edit-${c.song.id}">Add chords</button></p>` : '') + note + M.parse(c.song.body).map(s => `<section data-l="${esc(s.label)}" class="${/^chorus|^refrain|^coro\b|^(final|last) chorus/i.test(s.label) ? 'cho' : ''}">${s.label ? `<h3>${esc(s.label)}</h3>` : ''}${s.lines.map(l => lineHtml(l, fn)).join('')}</section>`).join(''))
+  ch.innerHTML = (writing ? '' : inkBar(c)) + (sheetOf ? note + Ink.page(sheetOf, c.song.body, ch => M.isChord(ch) ? fn(ch) : ch, prefs.mode === 'shapes' && c.capo ? `${c.key} (capo ${c.capo}, play ${c.shape})` : c.key, writing) : (!M.chordsOf(c.song.body).length ? `<p class="nochords"><span>${c.song.body.trim() ? 'This song has lyrics but no chords yet.' : 'This song has no words or chords yet.'}</span><button data-go="edit-${c.song.id}">Add chords</button></p>` : '') + note + M.parse(c.song.body).map(s => `<section data-l="${esc(s.label)}" class="${/^chorus|^refrain|^coro\b|^(final|last) chorus/i.test(s.label) ? 'cho' : ''}">${s.label ? `<h3 data-n="${s.n}">${esc(s.label)}</h3>` : ''}${s.lines.map(l => l.type === 'gap' ? lineHtml(l, fn) : lineHtml(l, fn).replace('<div', `<div data-n="${l.n}"`)).join('')}</section>`).join(''))
     + (c.song.copyright || c.song.ccli ? `<p class="cr">${esc([c.song.copyright, c.song.ccli && 'CCLI ' + c.song.ccli].filter(Boolean).join(' · '))}</p>` : '');
   $('v-key').textContent = $('s-key').textContent = c.key; $('v-capo').textContent = c.capo || 'None'; $('s-capo').textContent = c.capo ? 'Capo ' + c.capo : 'No capo'; metro.show();
-  drawPractice(c); if (writing) drawPick(); applyFit(); $('changed').hidden = !c.changed;
+  drawPractice(c); if (writing) drawPick(); drawNotes(); applyFit(); $('changed').hidden = !c.changed;
   $('changed').firstElementChild.textContent = `Changed on this device only. Saved as ${c.base.key}${c.base.capo ? ', capo ' + c.base.capo : ', no capo'}.`;
   document.querySelector('[data-act="capo-"]').disabled = c.capo <= 0; document.querySelector('[data-act="capo+"]').disabled = c.capo >= 11;
 }
+
+// ---------- sticky notes ----------
+// Each song has any number of them. A note is pinned to a line of the song (n: which one, k: its words) and sits x, y
+// away from it, measured in letters, so it stays by its words at any size, in any key, with or without handwriting.
+// song.notes is the older kind that sits above the song; moving it makes it one of these.
+const TINTS = [['', 'Yellow'], ['pink', 'Pink'], ['blue', 'Blue'], ['green', 'Green']];
+const tint = c => TINTS.some(x => x[0] && x[0] === c) ? ' ' + c : '';
+const topNote = s => s.notes ? `<section data-l=""><button class="sticky${tint(s.notesc)}" data-note="top">${esc(s.notes)}</button></section>` : '';
+const lineKey = l => (l || '').replace(/\[[^\]]*\]/g, '').replace(/\s+/g, ' ').trim();
+let held = null, dropped = 0, noteTint = '';
+// The lines on screen now, and how big a letter is.
+function noteLines() {
+  const svg = document.querySelector('#chart svg.sheet'), ch = $('chart');
+  return svg ? { em: Ink.TEXT * svg.getBoundingClientRect().width / svg.viewBox.baseVal.width, list: [...svg.querySelectorAll('rect[data-n]')].map(el => { const b = el.getBoundingClientRect(); return { n: +el.dataset.n, x: b.left, y: b.top, b: b.bottom, l: -1e9, r: 1e9 }; }) }
+    : { em: parseFloat(getComputedStyle(ch).fontSize), list: [...ch.querySelectorAll('[data-n]')].map(el => { const b = el.getBoundingClientRect(); return { n: +el.dataset.n, x: b.left, y: b.top, b: b.bottom, l: b.left, r: b.right }; }) };
+}
+function drawNotes() {
+  const c = current(), box = $('notes'); if (!box || !c || held?.on) return;
+  box.innerHTML = (c.song.stickies || []).map(x => `<button class="sticky${tint(x.c)}" data-note="${esc(x.id)}">${esc(x.t)}</button>`).join('');
+  box.classList.toggle('off', !!pen); placeNotes();
+}
+function placeNotes() {
+  const c = current(), box = $('notes'), all = c?.song.stickies; if (!box || !all?.length || held?.on) return;
+  const { em, list } = noteLines(), p = box.getBoundingClientRect(), body = (c.song.body || '').split('\n').map(lineKey), tall = $('chart').offsetHeight;
+  box.style.setProperty('--note', Math.max(13, em * .85) + 'px');
+  const spots = [...box.children].map(el => {
+    const x = all.find(q => q.id === el.dataset.note); if (!x) return;
+    let n = x.n; if (body[n] !== x.k) { const to = body.flatMap((k, i) => k === x.k ? [i] : []).sort((a, b) => Math.abs(a - n) - Math.abs(b - n))[0]; if (to !== undefined) n = to; } // the words were edited since
+    const at = list.reduce((a, b) => !a || Math.abs(b.n - n) < Math.abs(a.n - n) ? b : a, null) || { x: p.left, y: p.top };
+    return [el, Math.max(4, Math.min(p.width - el.offsetWidth - 4, at.x - p.left + x.x * em)), Math.max(0, Math.min(tall - el.offsetHeight - 2, at.y - p.top + x.y * em))];
+  });
+  for (const s of spots) if (s) { s[0].style.left = s[1] + 'px'; s[0].style.top = s[2] + 'px'; }
+}
+document.fonts?.ready.then(() => placeNotes());
+// Pins a spot on the page to the closest line of words.
+function pinAt(left, top) {
+  const { em, list } = noteLines(), p = $('notes').getBoundingClientRect(), x = p.left + left, y = p.top + top, body = (current().song.body || '').split('\n').map(lineKey);
+  const far = l => Math.hypot(Math.max(l.l - x, 0, x - l.r), Math.max(l.y - y, 0, y - l.b)), at = list.reduce((a, b) => !a || far(b) < far(a) ? b : a, null) || { n: 0, x: p.left, y: p.top }, r = v => +v.toFixed(2);
+  return { n: at.n, k: body[at.n] ?? '', x: r((x - at.x) / em), y: r((y - at.y) / em) };
+}
+// Saves notes without rebuilding the page, so scrolling and a practice recording carry on.
+async function saveNotes(id, change, said) {
+  if (!canSave()) return false; const was = songs.get(id); if (!was) return false;
+  const old = { notes: was.notes || '', notesc: was.notesc || '', stickies: was.stickies || [] }, doc = { ...was, ...change, updated: Date.now() }; delete doc.id; delete doc._hay;
+  const set = s => { const on = mounted === sigOf(route, current()); songs.set(id, s); if (on) mounted = sigOf(route, current()); if (current()?.song.id === id && $('chart')) { const y = $('scroller').scrollTop; renderChart(); $('scroller').scrollTop = y; } renderList(); };
+  set({ ...doc, id });
+  try { await write('songs/' + id, 'set', doc); if (said) toast(said, 'Undo', () => saveNotes(id, old)); return true; }
+  catch (e) { set(was); toast(why(e)); return false; }
+}
+// A clear place on the screen for a new note: beside the words if there is room, never on another note.
+function clearSpot(el) {
+  const sc = $('scroller').getBoundingClientRect(), p = $('notes').getBoundingClientRect(), w = el.offsetWidth, h = el.offsetHeight, x = p.width - w - 16;
+  const notes = [...document.querySelectorAll('#paper .sticky')].filter(q => q !== el), words = [...document.querySelectorAll('#chart .p,#chart h3,#chart .only,#chart .tab,#chart .note,#chart .sheet text,#chart .pen path,#chart .inkbar button')];
+  const boxes = l => l.map(q => q.getBoundingClientRect()), N = boxes(notes), W = boxes(words), hit = (l, t) => l.some(b => b.right > p.left + x - 6 && b.left < p.left + x + w + 6 && b.bottom > t - 6 && b.top < t + h + 6);
+  let spare = null; for (let t = sc.top + 16; t + h < sc.bottom - 8; t += 14) if (!hit(N, t)) { spare ??= t; if (!hit(W, t)) { spare = t; break; } }
+  return [Math.max(4, x), Math.max(0, (spare ?? sc.top + 16) - p.top)];
+}
+function noteSheet(id) {
+  const c = current(); if (!c || pen || !canSave()) return; const top = id === 'top', x = top ? { t: c.song.notes, c: c.song.notesc } : (c.song.stickies || []).find(q => q.id === id); noteTint = x?.c || ''; stopScroll();
+  sheet(x ? 'Sticky note' : 'New sticky note', c.song.title, `<label>Note<textarea id="n-text" rows="4" maxlength="2000">${esc(x?.t)}</textarea></label>
+  <div class="seg" id="n-tints">${TINTS.map(([v, t]) => `<button class="tint${tint(v)}" data-tint="${v}" aria-pressed="${v === noteTint}">${t}</button>`).join('')}</div>
+  <p class="mute">To move a note, press and hold it until it lifts, then drag it.</p>
+  <div class="row"><button class="solid" id="n-save">${x ? 'Save note' : 'Add note'}</button>${x ? '<button id="n-del">Delete note</button>' : ''}</div>`);
+  const song = c.song.id, now = () => songs.get(song), drop = said => saveNotes(song, top ? { notes: '', notesc: '' } : { stickies: (now().stickies || []).filter(q => q.id !== id) }, said);
+  $('n-tints').onclick = e => { const b = e.target.closest('[data-tint]'); if (!b) return; noteTint = b.dataset.tint; [...$('n-tints').children].forEach(q => q.setAttribute('aria-pressed', q === b)); };
+  if (x) $('n-del').onclick = () => { closeSheet(); drop('Note deleted.'); }; else $('n-text').focus();
+  $('n-save').onclick = () => {
+    const t = $('n-text').value.trim(); if (!t && !x) return toast('Type your note first.'); closeSheet();
+    if (!t) return drop('Note deleted.');
+    if (top) return saveNotes(song, { notes: t, notesc: noteTint });
+    if (x) return saveNotes(song, { stickies: now().stickies.map(q => q.id === id ? { ...q, t, c: noteTint } : q) });
+    const el = Object.assign(document.createElement('button'), { className: 'sticky', textContent: t }); $('notes').style.setProperty('--note', Math.max(13, noteLines().em * .85) + 'px'); $('notes').append(el);
+    const at = clearSpot(el); el.remove(); saveNotes(song, { stickies: [...(now().stickies || []), { id: newId(), t, c: noteTint, ...pinAt(...at) }] });
+  };
+}
+// Press and hold lifts a note; a quick swipe over it still scrolls the song. A mouse lifts it as soon as it moves.
+function liftNote() {
+  const h = held, r = h.el.getBoundingClientRect(), p = $('notes').getBoundingClientRect(); h.on = true; stopScroll();
+  if (h.el.dataset.note === 'top') { const el = h.el.cloneNode(true); h.el.style.visibility = 'hidden'; $('notes').style.setProperty('--note', getComputedStyle(h.el).fontSize); $('notes').append(el); h.el = el; el.style.width = Math.ceil(r.width) + 'px'; }
+  h.dx = h.x - r.left; h.dy = h.y - r.top; h.el.style.left = r.left - p.left + 'px'; h.el.style.top = r.top - p.top + 'px'; h.el.classList.add('up'); requestAnimationFrame(dragNote);
+}
+function dragNote() {
+  const h = held; if (!h?.on) return; const sc = $('scroller'), b = sc.getBoundingClientRect(), edge = 70;
+  const up = b.top + edge - h.y, down = h.y - (b.bottom - edge); if (h.far && (up > 0 || down > 0)) sc.scrollTop += up > 0 ? -Math.min(14, 2 + up / 5) : Math.min(14, 2 + down / 5); // near the top or bottom, the song scrolls along
+  const p = $('notes').getBoundingClientRect(); h.left = Math.max(4, Math.min(p.width - h.el.offsetWidth - 4, h.x - h.dx - p.left)); h.top = Math.max(0, Math.min($('chart').offsetHeight - h.el.offsetHeight - 2, h.y - h.dy - p.top));
+  h.el.style.left = h.left + 'px'; h.el.style.top = h.top + 'px'; h.raf = requestAnimationFrame(dragNote);
+}
+function letGo(e) {
+  const h = held; if (!h || e.pointerId !== h.id) return; clearTimeout(h.timer); if (h.on) dragNote(); cancelAnimationFrame(h.raf); held = null; if (!h.on) return; dropped = performance.now();
+  const s = songs.get(h.song); if (e.type === 'pointercancel' || !h.far || !s || current()?.song.id !== h.song) { if ($('chart')) renderChart(); return; }
+  const at = pinAt(h.left, h.top), list = s.stickies || [];
+  saveNotes(h.song, h.key === 'top' ? { notes: '', notesc: '', stickies: [...list, { id: newId(), t: s.notes, c: s.notesc || '', ...at }] } : { stickies: list.map(x => x.id === h.key ? { ...x, ...at } : x) }, 'Note moved.');
+}
+document.addEventListener('pointerdown', e => {
+  const el = e.target.closest?.('#paper .sticky'); if (!el || pen || held || e.button > 0 || !canSave()) return;
+  const h = held = { id: e.pointerId, el, key: el.dataset.note, song: current().song.id, x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY, mouse: e.pointerType === 'mouse' };
+  if (!h.mouse) h.timer = setTimeout(() => { if (held === h) liftNote(); }, 280);
+});
+document.addEventListener('pointermove', e => {
+  const h = held; if (!h || e.pointerId !== h.id) return; h.x = e.clientX; h.y = e.clientY; const far = Math.hypot(h.x - h.x0, h.y - h.y0);
+  if (h.on) { if (far > 4) h.far = true; } else if (h.mouse && far > 4) { h.far = true; h.x = h.x0; h.y = h.y0; liftNote(); h.x = e.clientX; h.y = e.clientY; } else if (!h.mouse && far > 10) { clearTimeout(h.timer); held = null; }
+});
+for (const t of ['pointerup', 'pointercancel']) document.addEventListener(t, letGo);
+document.addEventListener('touchmove', e => { if (held?.on && e.cancelable) e.preventDefault(); }, { passive: false });
+document.addEventListener('contextmenu', e => { if (e.target.closest?.('#paper .sticky')) e.preventDefault(); });
+addEventListener('hashchange', () => { if (held) { clearTimeout(held.timer); cancelAnimationFrame(held.raf); held = null; } });
 
 // ---------- setlist page ----------
 const uidItem = (s) => ({ uid: newId(), sid: s.id, title: s.title });
@@ -393,7 +499,7 @@ function mountEdit() {
     <details id="e-fix"><summary>Every chord showing wrong?</summary><label>The chords typed above are in the key of<select id="e-typed"><option value="">Detect</option>${keyOpts(M.ALL_KEYS)}</select><small>This doesn’t change the key you play in. Leave it alone unless every chord is off by the same amount.</small></label><p id="e-guess"></p></details>
     <div class="two-up"><label>Tempo (bpm)<input id="e-tempo" type="number" inputmode="numeric" min="30" max="260"></label><label>Time<select id="e-time">${['4/4', '3/4', '6/8', '2/4', '12/8', '2/2', '5/4', '7/8', '9/8'].map(t => `<option>${t}</option>`).join('')}</select></label><label>Tags<input id="e-tags"><small>Separate with commas</small></label></div>
     <div class="two-up"><label>Song order<input id="e-order" placeholder="V1, C, V2, C, B, C"><small>Shows as buttons that jump to each part</small></label><label>CCLI song number<input id="e-ccli"></label></div>
-    <label>Copyright<input id="e-copyright"></label><label>Sticky note<textarea id="e-notes" rows="4"></textarea><small>Shown at the top of the song</small></label>
+    <label>Copyright<input id="e-copyright"></label><label>Sticky note<textarea id="e-notes" rows="4"></textarea><small>Shown at the top of the song. To put notes anywhere else, open the song and tap Note.</small></label>
   </form></div>`;
   const F = ['title', 'artist', 'body', 'typed', 'capo', 'tempo', 'time', 'order', 'ccli', 'copyright', 'notes'];
   const fill = d => { F.forEach(k => $('e-' + k).value = d[k] ?? ''); $('e-tags').value = (d.tags || []).join(', '); if (!$('e-time').value) $('e-time').value = '4/4'; keys(d.key); };
@@ -446,6 +552,7 @@ function mountEmpty() {
 
 // ---------- render ----------
 let bulk = false, lastR = 0;
+const sigOf = (r, c) => c ? r.v + (r.id || '') + (r.n ?? '') + (c.song.updated || 0) + (c.set?.updated || 0) + (c.set ? songs.get(c.set.items[r.n + 1]?.sid)?.title : '') : '';
 function render() {
   if (bulk && Date.now() - lastR < 2000) return; lastR = Date.now();
   let r = route; const c = current(), st = ['set', 'play'].includes(r.v) && sets.get(r.id);
@@ -458,7 +565,7 @@ function render() {
   if (r.v === 'new' || r.v === 'edit' && (songs.has(r.id) || draft?.id === r.id)) { if (mounted !== want) { mounted = want; mountEdit(); } return; }
   if (pen) return; // never redraw under the pencil
   if (c) { // rebuild only when this song or setlist changed
-    const sig = want + (c.song.updated || 0) + (c.set?.updated || 0) + (c.set ? songs.get(c.set.items[r.n + 1]?.sid)?.title : '');
+    const sig = sigOf(r, c);
     if (mounted !== sig) { const same = mounted.startsWith(want), y = $('scroller')?.scrollTop; stopScroll(); mounted = sig; mountSong(c); renderChart(); if (same && y) $('scroller').scrollTop = y; }
     return;
   }
@@ -480,8 +587,9 @@ function displaySheet() {
   <label>Scroll speed<input id="speed" type="range" min="1" max="20" value="${prefs.speed}"></label>`); sizeLabel();
 }
 const fitted = () => { const c = current(); return !!c && !!prefs.fits[c.song.id] && !pen; };
+function applyFit() { const box = $('notes'); if (box) box.hidden = true; const ok = fitNow(); if (box) { box.hidden = false; placeNotes(); } return ok; } // notes never decide the size
 // Shrinks or grows this one song to fill the screen. Says false, and leaves the normal size, when it can't fit.
-function applyFit() {
+function fitNow() {
   const ch = $('chart'), sc = $('scroller'); if (!ch) return false;
   const svg = ch.querySelector('svg.sheet'), set = s => { ch.style.setProperty('--size', s + 'px'); if (svg) { const p = getComputedStyle(ch); Ink.size(svg, s, pen ? 0 : ch.clientWidth - parseFloat(p.paddingLeft) - parseFloat(p.paddingRight)); } };
   if (!fitted()) { set(prefs.size); return false; }
@@ -944,7 +1052,7 @@ const act = {
   listen() { closeSheet(); prefs.follow = true; if (metro.on) metro.listen(); else metro.begin(); }, half: () => metro.set(metro.bpm / 2), double: () => metro.set(metro.bpm * 2), one: () => metro.one(),
   async savetempo() { const c = current(), b = Math.round(metro.bpm); closeSheet(); if (await put('songs', c.song.id, { ...songs.get(c.song.id), tempo: b })) toast(`Saved. This song is now ${b} bpm.`); },
   kc() { openKC($('kcmenu').hidden); },
-  write: startWrite, endwrite() { endWrite(); }, undo() { undoPen('undo', 'redo'); }, redo() { undoPen('redo', 'undo'); }, pensize() { prefs.pen.big = !prefs.pen.big; savePrefs(); penBar(); }, oldink: oldInk,
+  addnote() { noteSheet(''); }, write: startWrite, endwrite() { endWrite(); }, undo() { undoPen('undo', 'redo'); }, redo() { undoPen('redo', 'undo'); }, pensize() { prefs.pen.big = !prefs.pen.big; savePrefs(); penBar(); }, oldink: oldInk,
   finger() { prefs.pen.finger = !prefs.pen.finger; store.set('pencil', true); savePrefs(); renderChart(); penBar(); },
   hand() { prefs.hand = prefs.hand === false; savePrefs(); renderChart(); $('scroller').scrollTop = 0; }, inkretry() { const k = current().song.ink; inkBad.delete(k); getInk(k); renderChart(); },
   plgo() { player.go(); }, plback() { player.el.currentTime = Math.max(player.a || 0, player.el.currentTime - 5); }, plloop() { player.loop(); }, plrate() { player.speed(); }, plclose() { player.close(); },
@@ -956,7 +1064,7 @@ const act = {
   async plancopy() { const t = $('copybox'); try { await navigator.clipboard.writeText(t.value); toast('Copied. Now open Zamar from your home screen.'); } catch { t.select(); } },
   async savepractice() { const c = current(), t = $('p-link').value.trim(), url = webLink(t); if (t && !url) return toast('That doesn’t look like a web link. Copy the whole address and try again.'); const { practice, ...s } = c.song; if (await put('songs', c.song.id, url ? { ...s, practice: url } : s)) { closeSheet(); toast(url ? 'Saved. Tap Practice to open it.' : practiceLink(s, c.item) ? 'Back to the link that came with Zamar.' : 'Link removed.'); } },
   stage() { prefs.stage = !prefs.stage; savePrefs(); render(); },
-  more() { const c = current(); sheet(c.song.title, c.song.artist, `<div class="pick"><button data-go="edit-${c.song.id}">Edit song</button><button data-act="addto">Add to a setlist</button><button data-act="oldink">Earlier handwriting</button><button data-act="practicelink">Practice link</button><button data-act="copychart">Copy chart in this key</button>${c.set ? '' : '<button data-act="dupsong">Duplicate song</button><button data-act="delsong">Delete song</button>'}</div>`); },
+  more() { const c = current(); sheet(c.song.title, c.song.artist, `<div class="pick"><button data-go="edit-${c.song.id}">Edit song</button><button data-act="addnote">Add a sticky note</button><button data-act="addto">Add to a setlist</button><button data-act="oldink">Earlier handwriting</button><button data-act="practicelink">Practice link</button><button data-act="copychart">Copy chart in this key</button>${c.set ? '' : '<button data-act="dupsong">Duplicate song</button><button data-act="delsong">Delete song</button>'}</div>`); },
   copychart() { const c = current(), sh = prefs.mode === 'concert' ? c.key : c.shape; closeSheet(); copy(M.toText(c.song, shown(c), [c.song.title, c.song.artist, prefs.mode === 'numbers' ? 'Numbers' : 'Key: ' + sh + (sh !== c.key ? ` (capo ${c.capo}, sounds in ${c.key})` : ''), c.song.tempo && 'Tempo: ' + c.song.tempo].filter(Boolean).join('\n')), 'Chart copied.'); },
   async dupsong() { const c = current(), id = newId(); closeSheet(); if (await put('songs', id, { ...strip(c.song), title: c.song.title + ' (copy)' })) go('song-' + id); },
   delsong() { closeSheet(); del('songs', route.id); },
@@ -977,6 +1085,7 @@ document.addEventListener('click', async e => {
   const b = e.target.closest('button,a[data-act]'); if (!b || b.disabled) return; const d = b.dataset;
   if (d.go) { closeSheet(); go(d.go); }
   else if (d.act) act[d.act]?.();
+  else if (d.note) { if (performance.now() - dropped > 400) noteSheet(d.note); }
   else if (d.jump) jumpTo(d.jump); else if (d.pen) { prefs.pen.tool = d.pen; if (PENS.some(x => x[0] === d.pen)) prefs.pen.ink = d.pen; pick([]); if (d.pen === 'move' && !store.get('movehint', false)) { store.set('movehint', true); toast('Touch your writing and drag it. To move only part of it, or more of it, draw a circle around that first.'); } savePrefs(); penBar(); } else if (d.oldink) bringBack(+d.oldink);
   else if (d.key) { closeSheet(); setKC(d.key, current().capo); }
   else if (d.capo) { closeSheet(); setKC(current().key, +d.capo); }

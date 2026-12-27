@@ -97,12 +97,12 @@
 
   // Song text -> [{label, lines:[{type:'chords'|'lyric'|'text'|'note'|'tab', segs, text}]}]
   function parse(body) {
-    const secs = []; let cur = null, tab = false;
-    const open = label => { cur = { label, lines: [] }; secs.push(cur); };
-    const add = x => { if (!cur) open(''); cur.lines.push(x); };
+    const secs = []; let cur = null, tab = false, i = 0; // n: which typed line it came from
+    const open = label => { cur = { label, lines: [], n: i }; secs.push(cur); };
+    const add = x => { if (!cur) open(''); cur.lines.push({ ...x, n: i }); };
     const addSegs = segs => add({ type: segs.some(s => s.c) ? (segs.some(s => /[^\s|:\-–/%.()x\d]/.test(s.t)) ? 'lyric' : 'chords') : 'text', segs });
     const L = (body || '').replace(/\r\n?/g, '\n').replace(/\t/g, '    ').split('\n');
-    for (let i = 0; i < L.length; i++) {
+    for (; i < L.length; i++) {
       const raw = L[i].trimEnd(), s = raw.trim(); let m;
       if (tab && !/^\{\s*(eot|end_of_tab)/i.test(s)) { add({ type: 'tab', text: raw }); continue; }
       if (!s) { if (cur && cur.lines.length) { if (cur.label && !cur.gap) cur.gap = true; add({ type: 'gap' }); } continue; }

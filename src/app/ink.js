@@ -50,7 +50,7 @@ const Ink = (() => {
     const endCho = () => { if (cho) shade += `<rect class="cho" x="${d.left - 9}" y="${cho[0] - 5}" width="600" height="${cho[1] - cho[0] + 12}" rx="7"/>`; cho = null; };
     is.forEach((r, i) => {
       if (!r.line.trim() || i < d.head && !show.includes(i)) return;
-      low0 = Math.min(low0, r.y);
+      low0 = Math.min(low0, r.y); if (i >= d.head) shade += `<rect data-n="${i - d.head}" x="${d.left}" y="${r.y}" width="1" height="${r.h}" fill="none"/>`;
       if (r.title) { right = Math.max(right, d.left + width(r.line, true) * 1.06); text += `<text x="${d.left}" y="${r.y + 18}" class="t">${esc(r.line)}</text>`; return; }
       const label = i < d.head ? '' : labelOf(r.line);
       if (label) {
@@ -152,5 +152,5 @@ const Ink = (() => {
     svg.dataset.box ||= svg.getAttribute('viewBox'); const [x, y, w, h] = svg.dataset.box.split(' ').map(Number), units = Math.max(w, room * TEXT / px);
     svg.setAttribute('viewBox', `${x} ${y} ${+units.toFixed(1)} ${h}`); svg.querySelectorAll('rect.cho').forEach(r => r.setAttribute('width', x + units + 9 - r.getAttribute('x')));
   }
-  return { page, size, heads, settle, curve, rub, box, shift, shown, near, group, circled };
+  return { TEXT, page, size, heads, settle, curve, rub, box, shift, shown, near, group, circled };
 })();
