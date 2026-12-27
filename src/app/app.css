@@ -43,6 +43,8 @@ body.stage #app{grid-template-columns:minmax(0,1fr)}body.stage #side{display:non
 #list{list-style:none;flex:1;overflow:auto;min-height:0}
 #list button{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0 12px;align-items:center;width:100%;min-height:60px;padding:8px 16px;border:0;border-bottom:1px solid var(--line);border-radius:0;text-align:left;font-weight:400}
 #list button:focus-visible{outline-offset:-3px}
+#list button.more{display:block;color:var(--chord);font-weight:650}
+#list li.more{padding:14px 16px 10px;font-size:15px;color:var(--mute);border-bottom:1px solid var(--line)}
 #list [aria-current]{background:var(--sel)}
 #list b{font-weight:650;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #list small{grid-column:1;font-size:14px;color:var(--mute);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

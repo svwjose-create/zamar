@@ -75,13 +75,19 @@ const inSets = () => ['sets', 'set', 'play'].includes(route.v);
 const sortedSets = () => [...sets.values()].sort((a, b) => (b.date || '').localeCompare(a.date || '') || (b.updated || 0) - (a.updated || 0));
 const fmtDate = d => { const m = /^(\d{4})-(\d\d)-(\d\d)$/.exec(d || ''); return m ? new Date(+m[1], m[2] - 1, +m[3]).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }) : 'No date'; };
 const today = () => { const d = new Date(); return [d.getFullYear(), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0')].join('-'); };
+// Songs whose title, artist or tags match, the closest titles first. Songs with it only in their lyrics are kept apart, in .lyrics
+const loose = t => (t || '').toLowerCase().replace(/['’‘`]/g, '').replace(/(\d),(?=\d)/g, '$1').replace(/[^\p{L}\p{N}#]+/gu, ' ').trim();
 function findSongs(q, tag, sort) {
-  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
-  const hay = s => s._hay ||= [s.title, s.artist, (s.tags || []).join(' '), (s.body || '').replace(/\[[^\]]*\]/g, '')].join(' ').toLowerCase();
+  const ask = loose(q), words = ask.split(' ').filter(Boolean), all = t => words.every(w => (' ' + t).includes(' ' + w)); // words match from their start
+  const hay = s => s._hay ||= [loose(s.title), loose([s.title, s.artist, (s.tags || []).join(' ')].join(' ')), loose((s.body || '').replace(/\[[^\]]*\]/g, ''))];
   const by = (f) => (a, b) => String(f(a) || '~').localeCompare(String(f(b) || '~'), undefined, { sensitivity: 'base' }) || a.title.localeCompare(b.title);
-  return [...songs.values()].filter(s => (!tag || (s.tags || []).includes(tag)) && words.every(w => hay(s).includes(w)))
-    .sort(sort === 'new' ? (a, b) => (b.updated || 0) - (a.updated || 0) : by(s => sort === 'artist' ? s.artist : sort === 'key' ? s.key : s.title));
+  const list = [...songs.values()].filter(s => !tag || (s.tags || []).includes(tag)).sort(sort === 'new' ? (a, b) => (b.updated || 0) - (a.updated || 0) : by(s => sort === 'artist' ? s.artist : sort === 'key' ? s.key : s.title));
+  if (!words.length) return Object.assign(list, { lyrics: [] });
+  const rank = s => { const [t, who] = hay(s); return t === ask || loose(s.title.replace(/\([^)]*\)/g, ' ')) === ask ? 0 : t.startsWith(ask) ? 1 : (' ' + t).includes(' ' + ask) ? 2 : all(t) ? 3 : all(who) ? 4 : 9; };
+  const got = list.map(s => [rank(s), s]), lyrics = got.filter(([n, s]) => n === 9 && all(hay(s)[1] + ' ' + hay(s)[2])).map(x => x[1]);
+  return Object.assign(got.filter(x => x[0] < 9).sort((a, b) => a[0] - b[0]).map(x => x[1]), { lyrics });
 }
+let lyricsFor = null; // the search whose lyric matches were opened
 function renderList() {
   const S = inSets();
   $('tab-songs').toggleAttribute('aria-current', !S); $('tab-sets').toggleAttribute('aria-current', S);
@@ -94,8 +100,9 @@ function renderList() {
     if (!sets.size && loaded.sets) st = 'No setlists yet.';
   } else {
     const r = findSongs($('search').value, $('tag').value, prefs.sort);
-    html = r.map(s => `<li><button data-go="song-${s.id}" ${route.id === s.id ? 'aria-current="true"' : ''}><b>${esc(s.title)}</b><small>${esc(s.artist || '')}</small><i>${keyLabel(s.key, s.capo)}</i></button></li>`).join('');
-    if (loaded.songs) st = !songs.size ? 'No songs yet.' : !r.length ? 'No songs match.' : '';
+    const row = s => `<li><button data-go="song-${s.id}" ${route.id === s.id ? 'aria-current="true"' : ''}><b>${esc(s.title)}</b><small>${esc(s.artist || '')}</small><i>${keyLabel(s.key, s.capo)}</i></button></li>`, q = $('search').value, n = r.lyrics.length, open = n && (!r.length || lyricsFor === q);
+    html = r.map(row).join('') + (n ? r.length ? `<li><button class="more" data-act="lyrics" aria-expanded="${!!open}">${open ? 'In the lyrics' : `Show ${n} more with this in the lyrics`}</button></li>` : '<li class="more">Not in any title. Found in the lyrics:</li>' : '') + (open ? r.lyrics.map(row).join('') : '');
+    if (loaded.songs) st = !songs.size ? 'No songs yet.' : !r.length && !n ? 'No songs match.' : '';
   }
   if (dead) st = dead; else if (!loaded.songs) st = slow ? (gotAny ? 'Can’t reach your songbook. This copy may be out of date.' : 'Can’t reach your songbook yet. Still trying.') : gotAny ? '' : 'Opening your songs…';
   $('status').textContent = st; $('list').innerHTML = html; if (loaded.songs && loaded.sets) ZamarLocal.status(songs, sets);
@@ -625,7 +632,7 @@ function metroSheet() {
   <div class="seg"><button data-pref="click" data-v="true" aria-pressed="${prefs.click}">Sound and flash</button><button data-pref="click" data-v="false" aria-pressed="${!prefs.click}">Flash only</button></div>`}
   ${known && c ? `<div class="seg"><button data-act="savetempo">Save this tempo to the song</button></div>` : ''}`);
 }
-const pickRows = q => findSongs(q, '', 'title').map(s => `<button data-add="${s.id}"><span>${esc(s.title)}<br><small>${esc(s.artist || '')}</small></span><small>${esc(s.key)}</small></button>`).join('') || '<p class="mute">No songs match.</p>';
+const pickRows = q => { const r = findSongs(q, '', 'title'), row = s => `<button data-add="${s.id}"><span>${esc(s.title)}<br><small>${esc(s.artist || '')}</small></span><small>${esc(s.key)}</small></button>`; return r.map(row).join('') + (r.lyrics.length ? '<p class="mute">In the lyrics</p>' + r.lyrics.map(row).join('') : '') || '<p class="mute">No songs match.</p>'; };
 
 // ---------- auto-scroll, pages and metronome ----------
 let auto = null, wake = null;
@@ -1148,6 +1155,7 @@ const act = {
   async dupset() { const st = sets.get(route.id), id = newId(); closeSheet(); if (await put('sets', id, { ...st, name: st.name + ' (copy)', date: '', items: (st.items || []).map(x => ({ ...x, uid: newId() })) })) go('set-' + id); },
   delset() { closeSheet(); del('sets', route.id); },
   pick() { sheet('Add songs', 'Tap each song to add it.', `<input id="pickq" type="search" placeholder="Search songs" aria-label="Search songs"><div class="pick" id="picks">${pickRows('')}</div>`); $('pickq').oninput = e => $('picks').innerHTML = pickRows(e.target.value); },
+  lyrics() { const q = $('search').value; lyricsFor = lyricsFor === q ? null : q; renderList(); },
   import() { act.files(); }, importmenu() { sheet('Import songs', '', '<div class="pick"><button data-act="pco"><span>From Planning Center<br><small>Choose songs from your church’s library</small></span></button><button data-act="files"><span>From files<br><small>ChartBuilder or Worship Online PDF, ChordPro, OnSong text, plain text or a backup</small></span></button></div>'); },
   files() { closeSheet(); $('file').value = ''; $('file').click(); }, backup, pco: openPco, pcogo: importPco, pcostop() { pco.stop = true; },
   pcoall() { const l = pcoShown(), on = l.some(x => !pco.sel.has(x.id)); l.forEach(x => on ? pco.sel.add(x.id) : pco.sel.delete(x.id)); drawPco(); },
@@ -1171,7 +1179,7 @@ document.addEventListener('click', async e => {
   }
 });
 $('file').onchange = e => importFiles([...e.target.files]);
-$('search').oninput = $('tag').onchange = renderList;
+$('search').oninput = $('tag').onchange = () => { lyricsFor = null; renderList(); };
 $('sort').value = prefs.sort; $('sort').onchange = e => { prefs.sort = e.target.value; savePrefs(); renderList(); };
 document.addEventListener('input', e => { if (e.target.id === 'speed') { prefs.speed = +e.target.value; savePrefs(); } });
 addEventListener('dragover', e => e.preventDefault()); addEventListener('drop', e => { e.preventDefault(); if (e.dataTransfer.files.length) importFiles([...e.dataTransfer.files]); });
