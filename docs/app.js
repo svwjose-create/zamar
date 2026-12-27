@@ -863,30 +863,46 @@ async function syncPlans(asked) {
       if (!list.length) { plans.news.push(`${p.name}, ${fmtDate(p.date)}: no songs chosen yet`); continue; }
       if (pen || !asked && route.v === 'play') { plans.last = 0; break; }
       const r = planSet(p, list), now = Date.now(), none = r.set.items.filter(i => songs.has(i.sid) ? !practiceLink(songs.get(i.sid), i) : !i.practice).length;
-      if (r.changed) { await db.bulk([...r.fresh.map(({ id, _hay, ...s }) => ['songs/' + id, { ...s, updated: now }]), ['sets/' + r.id, { ...r.set, updated: now }]]); made.push(r); }
+      if (r.changed) { await db.bulk([...r.fresh.map(({ id, _hay, ...s }) => ['songs/' + id, { ...s, updated: now }]), ['sets/' + r.id, { ...r.set, updated: now }]]); made.push(r);
+        const bare = r.fresh.filter(s => /^pc\d+$/.test(s.id) && !M.chordsOf(s.body).length); if (bare.length) { const mem = store.get('newsongs', {}); store.set('newsongs', { ...mem, wait: { ...mem.wait, ...Object.fromEntries(bare.map(s => [s.id.slice(2), now])) } }); } }
       gone[p.plan] = 1; store.set('plansdone', gone);
       plans.news.push(`${r.set.name}, ${fmtDate(p.date)}: ${r.set.items.length} ${r.set.items.length === 1 ? 'song' : 'songs'} ready${r.fresh.length ? `, ${r.fresh.length} new to Zamar` : ''}${none ? `, ${none} without a practice link` : ''}`);
     }
-    if (pen || !asked && route.v === 'play') plans.last = 0; else await newSongs().catch(e => { if (e.code !== 'denied') throw e; });
+    if (pen || !asked && route.v === 'play') plans.last = 0; else await newSongs(asked).catch(e => { if (e.code !== 'denied') throw e; });
     if (skipped) plans.news.push(`${skipped === 1 ? 'One plan' : skipped + ' plans'} couldn’t be opened with your Planning Center login`);
     PL.note({ checked: Date.now() });
   } catch (e) { bad = planWhy(e); if (e.code === 'offline') plans.last = 0; }
   plans.busy = false; planBar(bad);
   const one = made.find(r => r.isNew) || made[0]; if (one && !$('p-plans')) toast(`${one.set.name}, ${fmtDate(one.set.date)} ${one.isNew ? 'is ready' : 'was updated'}.`, 'Open', () => go('set-' + one.id));
 }
+// A song with its words and chords taken from a ChartBuilder PDF.
+const withChart = (x, r) => ({ ...x, body: r.body, typed: r.key, key: x.key && M.isMinor(x.key) === M.isMinor(r.key) ? x.key : r.key, tempo: x.tempo || Math.round(r.tempo) || '', time: r.time || x.time || '4/4', artist: x.artist || r.artist, copyright: x.copyright || r.copyright || '', notes: [x.notes, r.doubt].filter(Boolean).join(' · '), tags: (x.tags || []).filter(t => t !== 'Needs chords') });
 // Songs the church adds to its library go into the setlist called New Songs. One taken off that setlist stays off.
-async function newSongs() {
-  const mem = { since: Date.now() - 60 * 864e5, seen: [], wait: {}, ...store.get('newsongs', {}) }, fresh = (await PL.added(mem.since)).filter(s => !mem.seen.includes(String(s.id))), out = [], adds = [], names = [];
+async function newSongs(asked) {
+  const mem = { since: Date.now() - 60 * 864e5, seen: [], wait: {}, pdf: {}, ...store.get('newsongs', {}) }, fresh = (await PL.added(mem.since)).filter(s => !mem.seen.includes(String(s.id))), out = [], adds = [], names = [];
   const make = (s, res) => { const { id, ...x } = { ...blank(), ...M.planningCenterSong(s, res) }; return x; };
+  // The chart from a ChartBuilder PDF, for a song whose chords aren't typed in. A PDF that can't be read isn't tried again; one that can't be reached is, a day later.
+  const fromPdf = async (id, title, x, res) => {
+    if (!window.Chart || !PL.charts) return null; let shut = false;
+    for (const f of (await PL.charts(id, res)).slice(0, 4)) {
+      const was = mem.pdf[f.tag]; if (!asked && (was === 'no' || Date.now() - was < 864e5)) continue;
+      let data; try { data = await PL.file(f); } catch (e) { if (e.code === 'blocked' || e.code === 'denied') { mem.pdf[f.tag] = Date.now(); shut = true; continue; } throw e; }
+      let r; try { r = await Chart.open(data); } catch { } if (!r?.chords) { mem.pdf[f.tag] = r === undefined ? Date.now() : 'no'; continue; }
+      delete mem.pdf[f.tag]; const y = withChart(x, r); if (!(res.included || []).some(k => k.attributes?.starting_key)) y.key = y.typed; return y;
+    }
+    if (shut) { const t = `${title} has a chart PDF that Zamar can’t open by itself. Save the PDF to Files, then use Import`; plans.news.push(t); if (!$('p-plans')) toast(t + '.'); }
+    return null;
+  };
   for (const s of fresh) {
     const id = String(s.id), res = await PL.versions(id), own = ownSong({ song: { id, attributes: s.attributes }, title: s.attributes.title, arr: { attributes: res.data[0]?.attributes || {} } }), now = Date.now();
-    if (!own) { const x = make(s, res); out.push(['songs/pc' + id, { ...x, updated: now }]); if (!M.chordsOf(x.body).length) mem.wait[id] = now; }
+    if (!own) { let x = make(s, res); if (!M.chordsOf(x.body).length) x = await fromPdf(id, x.title, x, res) || x; out.push(['songs/pc' + id, { ...x, updated: now }]); if (!M.chordsOf(x.body).length) mem.wait[id] = now; }
     adds.push({ uid: newId(), sid: own?.id || 'pc' + id, title: own?.title || s.attributes.title, psong: id }); mem.seen.push(id); names.push(s.attributes.title);
   }
   // A song that came without chords is looked at again for half a year, and filled in only if nothing on it was changed here.
   for (const [id, at] of Object.entries(mem.wait)) {
     if (fresh.some(s => String(s.id) === id)) continue; const s = songs.get('pc' + id); if (!s || s.updated !== at || Date.now() - at > 180 * 864e5) { delete mem.wait[id]; continue; }
-    const res = await PL.versions(id), x = make({ attributes: { title: s.title, author: s.artist, ccli_number: s.ccli, copyright: s.copyright } }, res), got = M.chordsOf(x.body).length; if (!got && (s.body || !x.body)) continue;
+    const res = await PL.versions(id); let x = make({ attributes: { title: s.title, author: s.artist, ccli_number: s.ccli, copyright: s.copyright } }, res), got = M.chordsOf(x.body).length;
+    if (!got) { const y = await fromPdf(id, s.title, x, res); if (y) { x = y; got = true; } } if (!got && (s.body || !x.body)) continue;
     const now = Date.now(); out.push(['songs/pc' + id, { ...strip(s), id: undefined, ...x, tags: [...(s.tags || []).filter(t => t !== 'Needs chords'), ...(got ? [] : ['Needs chords'])], updated: now }]); if (got) delete mem.wait[id]; else mem.wait[id] = now; plans.news.push(`${s.title} now has ${got ? 'chords' : 'words'}`);
   }
   for (const [, d] of out) delete d.id;
@@ -934,9 +950,19 @@ async function addTempos(list) {
 async function importFiles(files) {
   if (!canSave()) return;
   if (!loaded.songs) { toast('Your songbook is still opening. Try again in a moment.'); return; }
-  let added = 0, same = 0, other = 0, whole = false; const bad = [], jobs = [], pages = [];
+  let added = 0, same = 0, other = 0, whole = false; const bad = [], jobs = [], pages = []; let filled = 0, words = 0, last = '';
   for (const f of files) {
     try {
+      if (window.Chart && (/\.pdf$/i.test(f.name) || f.type === 'application/pdf')) {
+        toast('Reading the PDF…'); const r = await Chart.open(await f.arrayBuffer()); if (!r) throw 0; if (!r.chords) { words++; continue; }
+        // A song that is here without chords gets them, unless something was written on it. Any other song is left alone and the PDF becomes its own song.
+        const all = [...songs.values()], t = plain(r.title), kin = all.filter(s => plain(s.title) === t), bare = kin.filter(s => !M.chordsOf(s.body).length && !s.ink && !s.stickies?.length && !jobs.some(j => j[1] === s.id));
+        const twin = kin.find(s => s.body === r.body) || jobs.find(j => j[2].title === r.title && j[2].body === r.body)?.[2]; if (twin) { same++; continue; }
+        const old = bare.find(s => /^pc/.test(s.id)) || bare[0]; last = old?.id || newId();
+        if (old) { const x = withChart(strip(old), r); if (old.key === 'C' && old.typed === 'C') x.key = r.key; delete x.id; jobs.push(['songs', last, x]); filled++; }
+        else jobs.push(['songs', last, withChart({ ...blank(), title: r.title || f.name.replace(/\.pdf$/i, '') }, r)]);
+        continue;
+      }
       const text = await f.text();
       if (/\.json$/i.test(f.name)) {
         const j = JSON.parse(text); if (j.app === 'zamar-tempos') return addTempos(j.tempos); if (j.app !== 'worship-songbook') throw 0;
@@ -964,7 +990,8 @@ async function importFiles(files) {
     go('songs'); return sheet(got.length ? 'Your songs are on this device' : other ? 'Different handwriting found' : 'Nothing new to add', '', `<p>${got.length ? 'Added ' + got.join(', ') + '.' : other ? '' : 'Everything in that file is already here.'}${same ? ` ${same} already here were left as they are.` : ''}${other ? ` The file has different handwriting for ${many(other, 'song')} you already have. Yours was not changed. To see the other, open the song, tap the three dots, then Earlier handwriting.` : ''}${bad.length ? ' Couldn’t read ' + esc(bad.join(', ')) + '.' : ''}</p>`);
   }
   for (const [kind, id, x] of jobs) { if (jobs.length > 3) toast(`Adding ${added + 1} of ${jobs.length}…`); if (!await put(kind, id, x, true)) { toast(`Stopped after ${added} of ${jobs.length}. The rest were not saved. Import the files again to finish.`); return; } added++; }
-  go('songs'); toast([`Added ${added}.`, same && `${same} already here.`, bad.length && `Couldn’t read ${bad.slice(0, 3).join(', ')}${bad.length > 3 ? ' and ' + (bad.length - 3) + ' more' : ''}.`].filter(Boolean).join(' '));
+  if (jobs.length === 1 && last) { go('song-' + last); return toast(filled ? 'The chords were added to this song.' : 'Song added.'); }
+  go('songs'); toast([words && 'That PDF has only the words. Choose the one called Chord Chart.', filled && `${filled} given chords.`, `Added ${added - filled}.`, same && `${same} already here.`, bad.length && `Couldn’t read ${bad.slice(0, 3).join(', ')}${bad.length > 3 ? ' and ' + (bad.length - 3) + ' more' : ''}.`].filter(Boolean).join(' '));
 }
 const strip = ({ _hay, ...x }) => x;
 async function backup() {
@@ -1114,7 +1141,7 @@ const act = {
   async dupset() { const st = sets.get(route.id), id = newId(); closeSheet(); if (await put('sets', id, { ...st, name: st.name + ' (copy)', date: '', items: (st.items || []).map(x => ({ ...x, uid: newId() })) })) go('set-' + id); },
   delset() { closeSheet(); del('sets', route.id); },
   pick() { sheet('Add songs', 'Tap each song to add it.', `<input id="pickq" type="search" placeholder="Search songs" aria-label="Search songs"><div class="pick" id="picks">${pickRows('')}</div>`); $('pickq').oninput = e => $('picks').innerHTML = pickRows(e.target.value); },
-  import() { act.files(); }, importmenu() { sheet('Import songs', '', '<div class="pick"><button data-act="pco"><span>From Planning Center<br><small>Choose songs from your church’s library</small></span></button><button data-act="files"><span>From files<br><small>ChordPro, OnSong text, plain text or a backup</small></span></button></div>'); },
+  import() { act.files(); }, importmenu() { sheet('Import songs', '', '<div class="pick"><button data-act="pco"><span>From Planning Center<br><small>Choose songs from your church’s library</small></span></button><button data-act="files"><span>From files<br><small>ChartBuilder PDF, ChordPro, OnSong text, plain text or a backup</small></span></button></div>'); },
   files() { closeSheet(); $('file').value = ''; $('file').click(); }, backup, pco: openPco, pcogo: importPco, pcostop() { pco.stop = true; },
   pcoall() { const l = pcoShown(), on = l.some(x => !pco.sel.has(x.id)); l.forEach(x => on ? pco.sel.add(x.id) : pco.sel.delete(x.id)); drawPco(); },
   async hymns() { for (const h of HYMNS) if (!await put('songs', newId(), h)) return; const s = [...songs.values()].find(x => x.title === 'Amazing Grace'); if (s) go('song-' + s.id); },

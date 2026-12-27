@@ -125,8 +125,27 @@
   // Songs put in the church's library after a date, oldest first.
   const added = async since => (await read('songs?order=-created_at&per_page=50')).data.filter(s => Date.parse(s.attributes.created_at) > since && !s.attributes.hidden).reverse();
   const versions = id => read(`songs/${id}/arrangements?include=keys&per_page=100`);
+  // Chord chart PDFs that go with a song, the likeliest first.
+  async function charts(id, got) {
+    const base = `songs/${id}/arrangements`, seen = new Set(), out = [], kind = e => { if (e.code !== 'denied') throw e; return { data: [] }; };
+    for (const arr of got.data.slice(0, 4)) {
+      const ids = (arr.relationships?.keys?.data || []).slice(0, 6).map(k => String(k.id)), at = `${base}/${arr.id}`;
+      const lists = await Promise.all([...ids.map(k => `${at}/keys/${k}`), at].map(p => all(p + '/attachments').then(x => x.data, e => kind(e).data)));
+      lists.forEach((l, n) => { for (const f of l) {
+        const a = f.attributes, name = a.filename || a.display_name || '', type = `${a.content_type || ''} ${a.filetype || ''}`, self = String(f.links?.self || '');
+        if (seen.has(f.id) || !(/pdf/i.test(type) || /\.pdf$/i.test(name) || !/\.\w{2,4}$/.test(name) && !/audio|video|image/i.test(type)) || !/chord|chart/i.test(name) || /lyric|only|number|nashville|stage/i.test(name)) continue; seen.add(f.id);
+        out.push({ id: String(f.id), tag: f.id + '@' + (a.updated_at || ''), at: self.startsWith(API + '/services/v2/') ? self.slice(API.length + 13) : 'attachments/' + f.id, score: (/^chord ?chart(\.pdf)?$/i.test(name.trim()) ? 10 : 0) - n / 10 });
+      } });
+    }
+    return out.sort((a, b) => b.score - a.score);
+  }
+  // A file's contents. Where the file is kept may not let a web app read it; that gives 'blocked'.
+  async function file(x) {
+    const url = await listen(x);
+    try { const r = await fetch(url, { credentials: 'omit', referrerPolicy: 'no-referrer' }); if (!r.ok) throw 0; const b = await r.arrayBuffer(); if (b.byteLength > 2e7) throw 0; return b; } catch (e) { throw fail(navigator.onLine ? 'blocked' : 'offline', e); }
+  }
   async function leave() {
     const me = get(); set({ id: me.id }); localStorage.removeItem(LIST); if (me.refresh) fetch(API + '/oauth/revoke', { method: 'POST', body: new URLSearchParams({ client_id: me.id, token: me.refresh }) }).catch(() => { });
   }
-  window.Planning = { home, get, connect, landing, finish, accepted, songsIn, leave, pick, listen, find, added, versions, get on() { return !!get().refresh; }, note(x) { set({ ...get(), ...x }); } };
+  window.Planning = { home, get, connect, landing, finish, accepted, songsIn, leave, pick, listen, find, added, versions, charts, file, get on() { return !!get().refresh; }, note(x) { set({ ...get(), ...x }); } };
 })();

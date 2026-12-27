@@ -55,7 +55,7 @@ js = swap((app / 'app.js').read_text(), [
 html = (app / 'index.html').read_text()
 html = re.sub(r'<meta name="claude:search".*?>\n', '', html); html = re.sub(r'<link rel="stylesheet" href="https://fonts.*?>\n', '', html)
 html = swap(html, [
-    ('<meta name="viewport" content="width=device-width, initial-scale=1">', """<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob: https:; connect-src 'self' https://api.planningcenteronline.com; object-src 'none'; base-uri 'none'; form-action 'none'">
+    ('<meta name="viewport" content="width=device-width, initial-scale=1">', """<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob: https:; connect-src 'self' https:; object-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="description" content="Zamar, a chord and setlist app for worship musicians that works without internet.">
 <meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes">
@@ -63,7 +63,7 @@ html = swap(html, [
 <link rel="manifest" href="manifest.webmanifest"><link rel="apple-touch-icon" href="icon-180.png"><link rel="icon" href="icon-192.png">"""),
     ('<div class="row plat"><claude-people></claude-people><claude-comment></claude-comment><claude-share></claude-share></div>', '<p id="here" role="status"></p><button id="update" hidden>Update ready. Tap to restart Zamar</button>'),
     ('<script src="music.js">', '<script src="local.js"></script>\n<script src="music.js">'),
-    ('<script src="ink.js"></script>', '<script src="ink.js"></script>\n<script src="planning.js"></script>'),
+    ('<script src="ink.js"></script>', '<script src="ink.js"></script>\n<script src="planning.js"></script>\n<script src="chart.js"></script>'),
     ('data-act="newset">New setlist</button>', 'data-act="newset">New setlist</button><button data-act="plans">Planning Center</button>')])
 css = (app / 'app.css').read_text() + """
 @font-face{font-family:"Hanken Grotesk";font-weight:100 900;src:url(hanken-grotesk.woff2) format("woff2")}
@@ -77,7 +77,8 @@ css = (app / 'app.css').read_text() + """
 put = lambda n, s: (out / n).write_text(s)
 put('app.js', js); put('index.html', html); put('app.css', css)
 for f in ('music.js', 'tempo.js', 'ink.js'): shutil.copy(app / f, out / f)
-for f in ('local.js', 'planning.js', 'hanken-grotesk.woff2', 'icon-180.png', 'icon-192.png', 'icon-512.png'): shutil.copy(here / 'src' / f, out / f)
+for f in ('pdf.js', 'pdf.worker.js'): shutil.copy(here / 'src/pdf' / f, out / f)
+for f in ('local.js', 'planning.js', 'chart.js', 'hanken-grotesk.woff2', 'icon-180.png', 'icon-192.png', 'icon-512.png'): shutil.copy(here / 'src' / f, out / f)
 put('manifest.webmanifest', json.dumps(dict(id='./', name='Zamar', short_name='Zamar', start_url='./', scope='./', display='standalone', background_color='#5e1231', theme_color='#5e1231', icons=[dict(src=f'icon-{n}.png', sizes=f'{n}x{n}', type='image/png', purpose='any maskable') for n in (192, 512)]), indent=1))
 put('.nojekyll', '')
 files = sorted(p.name for p in out.iterdir() if p.name not in ('sw.js', 'index.html', '.nojekyll'))

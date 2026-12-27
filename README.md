@@ -8,3 +8,5 @@ This repository holds only the app. Songs, setlists and handwriting stay on the 
 - `src/` is what it is built from. Run `python3 build.py` after a change.
 
 Font: Hanken Grotesk, SIL Open Font License (`src/FONT-LICENSE.txt`).
+
+PDF reader: pdf.js by Mozilla, Apache License 2.0 (`src/pdf/LICENSE.txt`).
