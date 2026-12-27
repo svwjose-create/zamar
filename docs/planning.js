@@ -122,8 +122,11 @@
       item.sound = Music.validKey(item.key.attributes.starting_key) || Music.validKey((i.attributes.key_name || '').split(/[\s(]/)[0]) || ''; item.practice = pick(files, item, p.part); item.parts = parts(files, item, p.part); return item;
     });
   }
+  // Songs put in the church's library after a date, oldest first.
+  const added = async since => (await read('songs?order=-created_at&per_page=50')).data.filter(s => Date.parse(s.attributes.created_at) > since && !s.attributes.hidden).reverse();
+  const versions = id => read(`songs/${id}/arrangements?include=keys&per_page=100`);
   async function leave() {
     const me = get(); set({ id: me.id }); localStorage.removeItem(LIST); if (me.refresh) fetch(API + '/oauth/revoke', { method: 'POST', body: new URLSearchParams({ client_id: me.id, token: me.refresh }) }).catch(() => { });
   }
-  window.Planning = { home, get, connect, landing, finish, accepted, songsIn, leave, pick, listen, find, get on() { return !!get().refresh; }, note(x) { set({ ...get(), ...x }); } };
+  window.Planning = { home, get, connect, landing, finish, accepted, songsIn, leave, pick, listen, find, added, versions, get on() { return !!get().refresh; }, note(x) { set({ ...get(), ...x }); } };
 })();

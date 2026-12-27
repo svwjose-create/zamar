@@ -6,7 +6,7 @@ const newId = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), n => 
 const ico = d => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg>`;
 const I = { play: 'M8 5v14l11-7z', stop: 'M7 7h10v10H7z', undo: 'M9 14L4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3', redo: 'M15 14l5-5-5-5M20 9H10a6 6 0 0 0 0 12h3', back: 'M15 5l-7 7 7 7', prev: 'M15 5l-7 7 7 7', next: 'M9 5l7 7-7 7', up: 'M6 15l6-6 6 6', down: 'M6 9l6 6 6-6', x: 'M6 6l12 12M18 6L6 18', wide: 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5', more: 'M5 12h.01M12 12h.01M19 12h.01' };
 
-const prefs = Object.assign({ size: 18, cols: 1, mode: 'shapes', speed: 5, sort: 'title', dark: false, stage: false, click: true, hand: true }, store.get('prefs', {}));
+const prefs = Object.assign({ size: 18, cols: 1, mode: 'shapes', speed: 5, sort: 'title', dark: false, stage: false, click: true, hand: true, glide: 1.8 }, store.get('prefs', {}));
 if (!prefs.page) prefs.page = prefs.dark ? 'dark' : 'auto'; // was a dark on/off switch before
 // Fitting a song to the screen used to overwrite the reader's own text size; it is now remembered per song, apart from it.
 if (!prefs.fits) { prefs.fits = {}; if (prefs.size < 16) prefs.size = 18; }
@@ -579,6 +579,7 @@ function displaySheet() {
   sheet('Display', '', `<div><b>Chords</b>${seg('mode', [['shapes', 'Capo shapes'], ['concert', 'Concert key'], ['numbers', 'Numbers']])}</div>
   ${current()?.song.ink ? `<div><b>Handwriting</b>${seg('hand', [[true, 'Show'], [false, 'Hide']])}</div>` : ''}<div><b>Text size: <span id="d-size"></span></b>${$('chart')?.classList.contains('hand') ? '<p class="mute">With handwriting showing, words can grow until the longest line fills the screen, and the song stays in one column.</p>' : ''}<div class="seg"><button data-act="size-">Smaller</button><button data-act="size+">Larger</button><button data-act="sizenormal">Normal</button></div><button id="d-fit" data-act="fit" aria-pressed="false">Fit on one screen</button><p class="mute">Fit changes only this song. Your text size stays the same for the rest.</p></div>
   <div><b>Columns</b>${seg('cols', [[1, 'One'], [2, 'Two']])}</div><div><b>Background</b>${seg('page', [['white', 'White, black words'], ['dark', 'Dark for stage'], ['auto', 'Match device']])}</div>
+  <div><b>Foot pedal</b>${seg('glide', GLIDES)}<p class="mute">How quickly the song moves when you press the pedal.</p></div>
   <label>Scroll speed<input id="speed" type="range" min="1" max="20" value="${prefs.speed}"></label>`); sizeLabel();
 }
 const fitted = () => { const c = current(); return !!c && !!prefs.fits[c.song.id] && !pen; };
@@ -621,15 +622,27 @@ function stopScroll() { if (!auto) return; cancelAnimationFrame(auto.raf); auto 
 function startScroll() {
   const sc = $('scroller'); if (sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 2) sc.scrollTop = 0;
   auto = { y: sc.scrollTop, t: performance.now(), hold: false }; $('b-scroll').setAttribute('aria-pressed', 'true'); $('b-scroll').textContent = 'Stop'; keepAwake(true);
-  const tick = now => { if (!auto) return; const dt = Math.min(100, now - auto.t); auto.t = now; if (!auto.hold) { auto.y += prefs.speed * 5 * dt / 1000; sc.scrollTop = auto.y; if (auto.y + sc.clientHeight >= sc.scrollHeight) return stopScroll(); } auto.raf = requestAnimationFrame(tick); };
+  const tick = now => { if (!auto) return; const dt = Math.min(100, now - auto.t); auto.t = now; if (glide) auto.y = sc.scrollTop; else if (!auto.hold) { auto.y += prefs.speed * 5 * dt / 1000; sc.scrollTop = auto.y; if (auto.y + sc.clientHeight >= sc.scrollHeight) return stopScroll(); } auto.raf = requestAnimationFrame(tick); };
   auto.raf = requestAnimationFrame(tick);
 }
 for (const ev of ['pointerup', 'pointercancel']) addEventListener(ev, () => { if (auto) { auto.hold = false; auto.y = $('scroller')?.scrollTop ?? 0; } });
 function page(d) {
   const sc = $('scroller'), end = sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 4;
+  if (glide?.sc === sc && (d > 0 ? glide.to >= sc.scrollHeight - sc.clientHeight - 4 : glide.to <= 2) && Math.sign(glide.to - glide.from) === d) return; // still on its way to the end, so this press can't turn to another song
   if (route.v === 'play') { if (d > 0 && end) return step(1); if (d < 0 && sc.scrollTop <= 2) return step(-1); }
-  sc.scrollBy({ top: d * sc.clientHeight * .8, behavior: 'auto' });
+  glideTo(sc, d);
 }
+// A pedal press moves the song up smoothly, so the eye can follow. Another press on the way carries it further; a touch stops it.
+const GLIDES = [[3.2, 'Slow'], [1.8, 'Medium'], [.7, 'Fast'], [0, 'Instant']];
+let glide = null;
+function glideTo(sc, d) {
+  const now = performance.now(), from = sc.scrollTop, max = sc.scrollHeight - sc.clientHeight, base = glide?.sc === sc && Math.sign(glide.to - glide.from) === d ? glide.to : from, to = Math.max(0, Math.min(max, base + d * sc.clientHeight * .8));
+  if (glide) cancelAnimationFrame(glide.raf); glide = null; if (!prefs.glide) { sc.scrollTop = to; return; }
+  const ms = 1000 * prefs.glide * Math.max(.35, Math.min(1.5, Math.abs(to - from) / (sc.clientHeight * .8))), g = glide = { sc, from, to };
+  const tick = t => { if (glide !== g) return; const k = Math.min(1, Math.max(0, t - now) / ms); sc.scrollTop = from + (to - from) * (1 - Math.cos(Math.PI * k)) / 2; if (k < 1 && sc.isConnected) g.raf = requestAnimationFrame(tick); else glide = null; };
+  g.raf = requestAnimationFrame(tick);
+}
+for (const t of ['pointerdown', 'wheel']) addEventListener(t, e => { if (glide && e.target.closest?.('#scroller')) { cancelAnimationFrame(glide.raf); glide = null; } }, { passive: true });
 function step(d) { const n = route.n + d; if (route.v === 'play' && n >= 0 && n < sets.get(route.id).items.length) go(`play-${route.id}-${n}`); }
 const metro = {
   on: false, bpm: 80, beats: 4, id: '', ac: null, taps: [],
@@ -849,11 +862,37 @@ async function syncPlans(asked) {
       gone[p.plan] = 1; store.set('plansdone', gone);
       plans.news.push(`${r.set.name}, ${fmtDate(p.date)}: ${r.set.items.length} ${r.set.items.length === 1 ? 'song' : 'songs'} ready${r.fresh.length ? `, ${r.fresh.length} new to Zamar` : ''}${none ? `, ${none} without a practice link` : ''}`);
     }
+    if (pen || !asked && route.v === 'play') plans.last = 0; else await newSongs().catch(e => { if (e.code !== 'denied') throw e; });
     if (skipped) plans.news.push(`${skipped === 1 ? 'One plan' : skipped + ' plans'} couldn’t be opened with your Planning Center login`);
     PL.note({ checked: Date.now() });
   } catch (e) { bad = planWhy(e); if (e.code === 'offline') plans.last = 0; }
   plans.busy = false; planBar(bad);
   const one = made.find(r => r.isNew) || made[0]; if (one && !$('p-plans')) toast(`${one.set.name}, ${fmtDate(one.set.date)} ${one.isNew ? 'is ready' : 'was updated'}.`, 'Open', () => go('set-' + one.id));
+}
+// Songs the church adds to its library go into the setlist called New Songs. One taken off that setlist stays off.
+async function newSongs() {
+  const mem = { since: Date.now() - 60 * 864e5, seen: [], wait: {}, ...store.get('newsongs', {}) }, fresh = (await PL.added(mem.since)).filter(s => !mem.seen.includes(String(s.id))), out = [], adds = [], names = [];
+  const make = (s, res) => { const { id, ...x } = { ...blank(), ...M.planningCenterSong(s, res) }; return x; };
+  for (const s of fresh) {
+    const id = String(s.id), res = await PL.versions(id), own = ownSong({ song: { id, attributes: s.attributes }, title: s.attributes.title, arr: { attributes: res.data[0]?.attributes || {} } }), now = Date.now();
+    if (!own) { const x = make(s, res); out.push(['songs/pc' + id, { ...x, updated: now }]); if (!M.chordsOf(x.body).length) mem.wait[id] = now; }
+    adds.push({ uid: newId(), sid: own?.id || 'pc' + id, title: own?.title || s.attributes.title, psong: id }); mem.seen.push(id); names.push(s.attributes.title);
+  }
+  // A song that came without chords is looked at again for half a year, and filled in only if nothing on it was changed here.
+  for (const [id, at] of Object.entries(mem.wait)) {
+    if (fresh.some(s => String(s.id) === id)) continue; const s = songs.get('pc' + id); if (!s || s.updated !== at || Date.now() - at > 180 * 864e5) { delete mem.wait[id]; continue; }
+    const res = await PL.versions(id), x = make({ attributes: { title: s.title, author: s.artist, ccli_number: s.ccli, copyright: s.copyright } }, res), got = M.chordsOf(x.body).length; if (!got && (s.body || !x.body)) continue;
+    const now = Date.now(); out.push(['songs/pc' + id, { ...strip(s), id: undefined, ...x, tags: [...(s.tags || []).filter(t => t !== 'Needs chords'), ...(got ? [] : ['Needs chords'])], updated: now }]); if (got) delete mem.wait[id]; else mem.wait[id] = now; plans.news.push(`${s.title} now has ${got ? 'chords' : 'words'}`);
+  }
+  for (const [, d] of out) delete d.id;
+  if (pen || route.v === 'play') { plans.last = 0; return; } // came back to the stage meanwhile; next time will do
+  if (adds.length) {
+    const old = sortedSets().find(x => /^new songs?$/i.test((x.name || '').trim())), { id = newId(), ...set } = old || { name: 'New Songs', date: '', items: [] }, items = set.items || [], more = adds.filter(a => !items.some(i => i.sid === a.sid));
+    if (more.length) { out.push(['sets/' + id, { ...set, items: [...items, ...more], updated: Date.now() }]); plans.news.push(`${names.join(', ')} added to ${set.name}`); }
+    if (more.length && !$('p-plans')) toast(more.length === 1 ? `${more[0].title} was added to ${set.name}.` : `${more.length} songs were added to ${set.name}.`, 'Open', () => go('set-' + id));
+  }
+  if (out.length) await db.bulk(out);
+  store.set('newsongs', mem);
 }
 const planWhy = e => ({ offline: 'Planning Center couldn’t be reached. Check the internet and try again.', client: 'Planning Center didn’t accept that Client ID. Check that you copied all of it, and that the application type is Public.', declined: 'You didn’t give Zamar permission, so nothing was connected.', signin: 'Planning Center needs you to sign in again.', denied: 'Your Planning Center login can’t open your schedule.' }[e?.code] || (e?.code ? why(e) : 'Something went wrong. Try again.'));
 function planBar(bad) {
@@ -863,7 +902,7 @@ function planBar(bad) {
 function planSheet(bad, code) {
   const me = PL.get();
   if (code) return sheet('Almost connected', '', `<p>You’re signed in to Planning Center. Copy this code, open Zamar from your home screen, tap <b>Setlists</b>, then <b>Planning Center</b>, and paste it there.</p><textarea id="copybox" rows="3" readonly>${esc(code)}</textarea><div class="row"><button class="solid" data-act="plancopy">Copy code</button></div>`);
-  if (PL.on && !me.lost) { sheet('Planning Center', 'Connected', `<p>When you accept an invite, Zamar makes its setlist and practice links the next time you open the app with internet.</p><p id="p-plans" role="status"></p><div class="row"><button class="solid" data-act="plancheck">Check now</button><button data-act="planleave">Disconnect</button></div>`); return planBar(bad); }
+  if (PL.on && !me.lost) { sheet('Planning Center', 'Connected', `<p>When you accept an invite, Zamar makes its setlist and practice links the next time you open the app with internet. Songs your church adds to its library go into your New Songs setlist.</p><p id="p-plans" role="status"></p><div class="row"><button class="solid" data-act="plancheck">Check now</button><button data-act="planleave">Disconnect</button></div>`); return planBar(bad); }
   sheet('Planning Center', me.lost ? 'Sign in again' : 'Not connected', `${bad ? `<p><b>${esc(bad)}</b></p>` : ''}<p>Connect once, and each plan you accept becomes a setlist here. Zamar only reads your schedule and songs. Your sign-in stays on this device.</p>
   <label>Client ID<input id="p-client" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" value="${esc(me.id || '')}"></label><div class="row"><button class="solid" data-act="planjoin">Sign in to Planning Center</button></div>
   ${me.pend ? `<label>Code, if you were given one<input id="p-code" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false"></label><div class="row"><button data-act="plancode">Use code</button></div>` : ''}
@@ -1069,7 +1108,7 @@ document.addEventListener('click', async e => {
   else if (d.key) { closeSheet(); setKC(d.key, current().capo); }
   else if (d.capo) { closeSheet(); setKC(current().key, +d.capo); }
   else if (d.mv) moveItem(d.uid, +d.mv);
-  else if (d.pref) { prefs[d.pref] = d.v === 'true' ? true : d.v === 'false' ? false : d.pref === 'cols' ? +d.v : d.v; savePrefs(); b.parentNode.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === b)); paintPage(); renderChart(); }
+  else if (d.pref) { prefs[d.pref] = d.v === 'true' ? true : d.v === 'false' ? false : ['cols', 'glide'].includes(d.pref) ? +d.v : d.v; savePrefs(); b.parentNode.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === b)); paintPage(); renderChart(); }
   else if (d.add) { const st = sets.get(route.id), s = songs.get(d.add); if (await put('sets', st.id, { ...st, items: [...(st.items || []), uidItem(s)] })) toast(`Added ${s.title}.`); }
   else if ('addset' in d) {
     const c = current(), it = { ...uidItem(c.song), key: c.key, capo: c.capo }, st = sets.get(d.addset), id = st?.id || newId(); closeSheet();
@@ -1085,7 +1124,7 @@ addEventListener('dragover', e => e.preventDefault()); addEventListener('drop', 
 addEventListener('keydown', e => {
   if (!$('scroller') || $('sheet').open || e.ctrlKey || e.metaKey || e.altKey || /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
   const on = e.target.tagName === 'BUTTON', k = e.key;
-  if (['PageDown', 'ArrowRight', 'ArrowDown'].includes(k)) page(1); else if (['PageUp', 'ArrowLeft', 'ArrowUp'].includes(k)) page(-1);
+  if (['PageDown', 'ArrowRight', 'ArrowDown'].includes(k)) { if (!e.repeat) page(1); } else if (['PageUp', 'ArrowLeft', 'ArrowUp'].includes(k)) { if (!e.repeat) page(-1); }
   else if (k === ' ' && !on) act.scroll(); else return; e.preventDefault();
 });
 
