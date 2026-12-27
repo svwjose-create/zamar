@@ -145,13 +145,20 @@ function lineHtml(l, fn) {
 }
 const abbr = l => { const m = /^(pre|post)?-?\s*([a-z]+)\s*(\d*)/i.exec(l || ''); return m ? ((m[1] ? 'P' : '') + m[2][0] + m[3]).toUpperCase() : ''; };
 function orderOf(s) { const w = (s || '').trim().split(/\s+/); return (/[,;]/.test(s) ? s.split(/[,;]/) : w.every(x => /^[A-Z]{1,2}\d*$/.test(x)) ? w : [s || '']).map(x => x.trim()).filter(Boolean); }
+// A section's name without how many times it is played: "Intro (2x)" and "Intro x 2" are both "intro".
+const once = l => (l || '').trim().toLowerCase().replace(/\s*\(?(?:\bx\s*\d+|\b\d+\s*x)\)?\s*$/, '');
+// Planning Center runs "Chorus 2, twice" together as "Chorus x 22". Put right only when the song has a Chorus 2 to go to.
+function tidyOrder(list, body) {
+  if (!list.some(o => /x\s*\d\d$/i.test(o))) return list; const have = M.parse(body).map(s => once(s.label));
+  return list.map(o => { const m = /^(.*\S)\s+x\s*(\d)([2-9])$/i.exec(o); return m && have.includes(`${m[1]} ${m[2]}`.toLowerCase()) ? `${m[1]} ${m[2]} x ${m[3]}` : o; });
+}
 function jumpTo(tok) {
-  const t = tok.trim().toLowerCase(), ab = /^[a-z]{1,2}\d*$/.test(t) ? t : abbr(t).toLowerCase(), hs = [...document.querySelectorAll('#chart section,#chart [data-l]')];
-  const f = hs.find(s => s.dataset.l.toLowerCase() === t) || hs.find(s => abbr(s.dataset.l).toLowerCase() === ab) || hs.find(s => abbr(s.dataset.l).replace(/\d+$/, '').toLowerCase() === ab.replace(/\d+$/, ''));
+  const t = once(tok), ab = /^[a-z]{1,2}\d*$/.test(t) ? t : abbr(t).toLowerCase(), hs = [...document.querySelectorAll('#chart section,#chart [data-l]')];
+  const f = hs.find(s => s.dataset.l.toLowerCase() === tok.trim().toLowerCase()) || hs.find(s => once(s.dataset.l) === t) || hs.find(s => abbr(s.dataset.l).toLowerCase() === ab) || hs.find(s => abbr(s.dataset.l).replace(/\d+$/, '').toLowerCase() === ab.replace(/\d+$/, ''));
   if (f) f.scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion:reduce)').matches ? 'auto' : 'smooth' });
 }
 function mountSong(c) {
-  const p = route.v === 'play', n = p && c.set.items.length, nx = p && c.set.items[route.n + 1], order = orderOf(c.song.order);
+  const p = route.v === 'play', n = p && c.set.items.length, nx = p && c.set.items[route.n + 1], order = tidyOrder(orderOf(c.song.order), c.song.body);
   $('main').innerHTML = `<div class="top">
     <button class="icon bare ${p ? '' : 'narrow'}" data-go="${p ? 'set-' + c.set.id : 'songs'}" aria-label="${p ? 'Back to setlist' : 'Back to songs'}">${ico(I.back)}</button>
     <div><h2>${esc(c.song.title)}</h2><p>${p ? `${route.n + 1} of ${n}${nx ? ' · Next: ' + esc(songs.get(nx.sid)?.title || nx.title) : ' · Last song'}` : esc([c.song.artist, c.song.tempo && c.song.tempo + ' bpm', c.song.time].filter(Boolean).join(' · '))}</p></div>
