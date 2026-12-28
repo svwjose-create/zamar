@@ -96,6 +96,7 @@ body.stage #app{grid-template-columns:minmax(0,1fr)}body.stage #side{display:non
 #flash{display:flex;align-items:stretch;gap:10px;height:48px;flex:none;padding:4px 10px;background:#1d1016;color:#b89fa9}
 #flash #beats{flex:1;display:flex;gap:6px;align-self:stretch;padding:0;border:0;background:none;color:inherit;height:auto}
 #flash #hear{width:78px;padding:0 4px;flex:none}#hear{text-align:center;line-height:1.05}#hear strong{display:block;font-size:22px;font-variant-numeric:tabular-nums}#hear small{font-size:13px;font-weight:600}
+#f-song{align-self:center;flex:none;min-width:58px;text-align:center;line-height:1.05;color:#fff}#f-song strong{display:block;font-size:22px;font-variant-numeric:tabular-nums}#f-song small{font-size:13px;font-weight:600}#flash.hit:not(.fast) #f-song{color:inherit}
 #beats b{flex:1;display:grid;place-items:center;border-radius:8px;font-size:24px;line-height:1;font-weight:800;font-variant-numeric:tabular-nums}
 #beats .now{background:#2fe37a;color:#1d1016;font-size:36px}#flash.one .now{background:#ffd400}
 #flash.hit:not(.fast){background:#2fe37a;color:#1d1016}#flash.hit.one:not(.fast){background:#ffd400}

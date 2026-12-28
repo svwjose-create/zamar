@@ -21,7 +21,7 @@ class TempoTracker {
     return false;
   }
   frame() {
-    const N = this.n, re = new Float32Array(N), im = new Float32Array(N); let e = 0;
+    const N = this.n, re = this.re ||= new Float32Array(N), im = (this.im ||= new Float32Array(N)).fill(0); let e = 0;
     for (let i = 0; i < N; i++) { e += this.buf[i] ** 2; re[i] = this.buf[i] * this.win[i]; }
     this.level = this.level * .98 + Math.sqrt(e / N) * .02; TempoTracker.fft(re, im);
     const b = []; for (let k = 0; k < this.edges.length - 1; k++) { let s = 0; for (let j = this.edges[k]; j < this.edges[k + 1]; j++) s += re[j] ** 2 + im[j] ** 2; b.push(Math.log10(1e-4 + s)); }
@@ -32,8 +32,10 @@ class TempoTracker {
   static fft(re, im) {
     const n = re.length;
     for (let i = 1, j = 0; i < n; i++) { let b = n >> 1; for (; j & b; b >>= 1) j ^= b; j ^= b; if (i < j) { [re[i], re[j]] = [re[j], re[i]]; } }
-    for (let len = 2; len <= n; len <<= 1) for (let h = len >> 1, k = 0; k < h; k++) {
-      const c = Math.cos(2 * Math.PI * k / len), s = -Math.sin(2 * Math.PI * k / len);
+    // The turning factors never change, so they are worked out once
+    const w = TempoTracker.turn?.n === n ? TempoTracker.turn : TempoTracker.turn = { n, c: Float64Array.from({ length: n / 2 }, (_, k) => Math.cos(2 * Math.PI * k / n)), s: Float64Array.from({ length: n / 2 }, (_, k) => -Math.sin(2 * Math.PI * k / n)) };
+    for (let len = 2; len <= n; len <<= 1) for (let h = len >> 1, step = n / len, k = 0; k < h; k++) {
+      const c = w.c[k * step], s = w.s[k * step];
       for (let i = k; i < n; i += len) { const j = i + h, r = re[j] * c - im[j] * s, q = re[j] * s + im[j] * c; re[j] = re[i] - r; im[j] = im[i] - q; re[i] += r; im[i] += q; }
     }
   }

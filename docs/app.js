@@ -636,11 +636,21 @@ const pickRows = q => { const r = findSongs(q, '', 'title'), row = s => `<button
 
 // ---------- auto-scroll, pages and metronome ----------
 let auto = null, wake = null;
-async function keepAwake(on) { try { if (on) wake = await navigator.wakeLock?.request('screen'); else { await wake?.release(); wake = null; } } catch { } }
-function stopScroll() { if (!auto) return; cancelAnimationFrame(auto.raf); auto = null; $('b-scroll')?.setAttribute('aria-pressed', 'false'); if ($('b-scroll')) $('b-scroll').textContent = 'Scroll'; if (!metro.on) keepAwake(false); }
+// Holds the screen on while the song scrolls or the metronome runs, with one hold at a time so none is left behind.
+async function keepAwake() {
+  if (keepAwake.busy) return; keepAwake.busy = true;
+  try {
+    for (;;) {
+      const want = !!auto || metro.on, has = !!wake && !wake.released; if (want === has) break;
+      if (want) { wake = await navigator.wakeLock?.request('screen') || null; if (!wake) break; } else { const w = wake; wake = null; await w.release(); }
+    }
+  } catch { } keepAwake.busy = false;
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) keepAwake(); });
+function stopScroll() { if (!auto) return; cancelAnimationFrame(auto.raf); auto = null; $('b-scroll')?.setAttribute('aria-pressed', 'false'); if ($('b-scroll')) $('b-scroll').textContent = 'Scroll'; keepAwake(); }
 function startScroll() {
   const sc = $('scroller'); if (sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 2) sc.scrollTop = 0;
-  auto = { y: sc.scrollTop, t: performance.now(), hold: false }; $('b-scroll').setAttribute('aria-pressed', 'true'); $('b-scroll').textContent = 'Stop'; keepAwake(true);
+  auto = { y: sc.scrollTop, t: performance.now(), hold: false }; $('b-scroll').setAttribute('aria-pressed', 'true'); $('b-scroll').textContent = 'Stop'; keepAwake();
   const tick = now => { if (!auto) return; const dt = Math.min(100, now - auto.t); auto.t = now; if (glide) auto.y = sc.scrollTop; else if (!auto.hold) { auto.y += prefs.speed * 5 * dt / 1000; sc.scrollTop = auto.y; if (auto.y + sc.clientHeight >= sc.scrollHeight) return stopScroll(); } auto.raf = requestAnimationFrame(tick); };
   auto.raf = requestAnimationFrame(tick);
 }
@@ -671,13 +681,17 @@ const metro = {
     if (!this.known()) toast('This song has no saved tempo, so it’s starting at 80. Tap the arrow next to the tempo to set it.');
   },
   known() { return this.mine === this.id || !!current()?.song.tempo; },
-  start() { try { this.ac ||= new (window.AudioContext || webkitAudioContext)(); this.ac.resume(); } catch { this.ac = null; } this.on = true; this.run_id = (this.run_id || 0) + 1; this.n = this.shift = 0; this.cur = -1; this.draw(); keepAwake(true); this.next = performance.now() + 60; this.t = setInterval(() => this.run(), 25); },
-  stop() { if (!this.on) return; this.on = false; clearInterval(this.t); this.deaf(); this.draw(); if (!auto) keepAwake(false); },
+  // The iPad's sound is on only while there are clicks to play.
+  sound() {
+    try { if (this.on && prefs.click && !this.ear) { this.ac ||= new (window.AudioContext || webkitAudioContext)(); this.ac.resume().catch(() => { }); } else if (this.ac?.state === 'running') this.ac.suspend().catch(() => { }); } catch { this.ac = null; }
+  },
+  start() { this.on = true; this.sound(); this.run_id = (this.run_id || 0) + 1; this.n = this.shift = 0; this.cur = -1; this.draw(); keepAwake(); this.next = performance.now() + 60; this.t = setInterval(() => this.run(), 25); },
+  stop() { if (!this.on) return; this.on = false; clearInterval(this.t); this.deaf(); this.draw(); keepAwake(); this.sound(); },
   // The beat banner: the whole bar lights on every beat, in yellow on beat 1.
   draw() {
     const f = $('flash'); if (!f) return;
     f.hidden = !this.on; f.className = ''; $('b-metro').setAttribute('aria-pressed', this.on); $('b-metro').setAttribute('aria-label', this.on ? 'Stop metronome' : 'Start metronome'); $('b-metro').firstChild.innerHTML = ico(this.on ? I.stop : I.play);
-    f.innerHTML = this.on ? `<button id="beats" data-act="one" aria-label="Make this beat 1">${Array.from({ length: this.beats }, (x, i) => `<b>${i + 1}</b>`).join('')}</button><button id="hear" data-act="hear" aria-pressed="${!!this.ear}" title="Listen to the band and follow its tempo">${this.ear ? '<strong id="f-bpm"></strong><small id="f-state"></small>' : 'Listen'}</button><button data-act="metrostop">Stop</button>` : '';
+    f.innerHTML = this.on ? `<button id="beats" data-act="one" aria-label="Make this beat 1">${Array.from({ length: this.beats }, (x, i) => `<b>${i + 1}</b>`).join('')}</button>${this.ear && current()?.song.tempo ? `<span id="f-song"><strong>${Math.round(current().song.tempo)}</strong><small>Song</small></span>` : ''}<button id="hear" data-act="hear" aria-pressed="${!!this.ear}" title="Listen to the band and follow its tempo">${this.ear ? '<strong id="f-bpm"></strong><small id="f-state"></small>' : 'Listen'}</button><button data-act="metrostop">Stop</button>` : '';
     this.show();
   },
   show() {
@@ -700,16 +714,16 @@ const metro = {
     const quit = () => s.getTracks().forEach(t => t.stop());
     if (!this.on || this.id !== id || !current()) return quit();
     try {
-      const C = window.AudioContext || webkitAudioContext, ctx = new C(), src = ctx.createMediaStreamSource(s), node = ctx.createScriptProcessor(1024, 1, 1), tracker = new TempoTracker(ctx.sampleRate);
+      const C = window.AudioContext || webkitAudioContext, ctx = new C(), src = ctx.createMediaStreamSource(s), node = ctx.createScriptProcessor(4096, 1, 1), tracker = new TempoTracker(ctx.sampleRate);
       tracker.reset(this.known() ? this.bpm : 0);
       node.onaudioprocess = e => { if (tracker.push(e.inputBuffer.getChannelData(0), performance.now())) this.follow(); };
       src.connect(node); node.connect(ctx.destination); ctx.resume();
-      this.heard = false; this.off = 0; this.ear = { quit, ctx, node, src, tracker };
+      this.heard = false; this.off = 0; this.ear = { quit, ctx, node, src, tracker }; this.sound();
       s.getTracks()[0].onended = () => { if (this.ear?.quit === quit) { this.deaf(); this.draw(); toast('The microphone was turned off, so the metronome is keeping the last tempo.'); } };
       prefs.follow = true; savePrefs(); this.draw(); // the beat keeps going at the song's tempo until the band is heard
     } catch { quit(); this.deaf(); this.draw(); toast('Listening couldn’t start. Try again.'); }
   },
-  deaf() { const e = this.ear; if (!e) return; this.ear = null; this.heard = false; e.node.onaudioprocess = null; e.src.disconnect(); e.node.disconnect(); e.quit(); e.ctx.close(); this.bpm = Math.round(this.bpm); },
+  deaf() { const e = this.ear; if (!e) return; this.ear = null; this.heard = false; e.node.onaudioprocess = null; e.src.disconnect(); e.node.disconnect(); e.quit(); e.ctx.close(); this.bpm = Math.round(this.bpm); this.sound(); },
   follow() {
     const k = this.ear?.tracker; if (!k) return;
     if (k.locked) {
@@ -1171,7 +1185,7 @@ document.addEventListener('click', async e => {
   else if (d.key) { closeSheet(); setKC(d.key, current().capo); }
   else if (d.capo) { closeSheet(); setKC(current().key, +d.capo); }
   else if (d.mv) moveItem(d.uid, +d.mv);
-  else if (d.pref) { prefs[d.pref] = d.v === 'true' ? true : d.v === 'false' ? false : ['cols', 'glide'].includes(d.pref) ? +d.v : d.v; savePrefs(); b.parentNode.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === b)); paintPage(); renderChart(); }
+  else if (d.pref) { prefs[d.pref] = d.v === 'true' ? true : d.v === 'false' ? false : ['cols', 'glide'].includes(d.pref) ? +d.v : d.v; savePrefs(); b.parentNode.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === b)); paintPage(); metro.sound(); renderChart(); }
   else if (d.add) { const st = sets.get(route.id), s = songs.get(d.add); if (await put('sets', st.id, { ...st, items: [...(st.items || []), uidItem(s)] })) toast(`Added ${s.title}.`); }
   else if ('addset' in d) {
     const c = current(), it = { ...uidItem(c.song), key: c.key, capo: c.capo }, st = sets.get(d.addset), id = st?.id || newId(); closeSheet();
