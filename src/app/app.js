@@ -486,7 +486,7 @@ function renderItems(st) {
   const again = f?.dataset?.mv && [f.dataset.mv, f.dataset.uid];
   $('items').innerHTML = items.map((it, i) => {
     const s = songs.get(it.sid), c = s && ctxOf(s, it, 'set-' + st.id + '-' + it.uid), t = esc(s?.title || it.title || 'Song');
-    return `<li><button class="open" data-go="play-${st.id}-${i}"><span class="k">${c ? esc(c.key) : '?'}</span><span><strong>${t}</strong><small>${c ? esc([c.capo ? `Capo ${c.capo}, ${c.shape} shapes` : 'No capo', s.tempo && s.tempo + ' bpm'].filter(Boolean).join(' · ')) : loaded.songs ? 'This song was deleted' : ''}</small></span></button>
+    return `<li><button class="open" data-go="play-${st.id}-${i}"><span class="k">${c ? esc(c.key) : '?'}</span><span><strong>${t}</strong><small>${c ? esc([c.capo ? `Capo ${c.capo}, ${c.shape} shapes` : 'No capo', s.tempo && s.tempo + ' bpm'].filter(Boolean).join(' · ')) : loaded.songs ? 'This song was deleted' : ''}</small>${it.ask ? `<span class="ask">${esc(it.ask)}</span>` : ''}</span></button>
     <span class="mv"><button class="icon bare" data-mv="-1" data-uid="${esc(it.uid)}" aria-label="Move ${t} up" ${i ? '' : 'disabled'}>${ico(I.up)}</button><button class="icon bare" data-mv="1" data-uid="${esc(it.uid)}" aria-label="Move ${t} down" ${i < items.length - 1 ? '' : 'disabled'}>${ico(I.down)}</button><button class="icon bare" data-mv="0" data-uid="${esc(it.uid)}" aria-label="Remove ${t}">${ico(I.x)}</button></span></li>`;
   }).join('') || '<li><p class="mute" style="padding:12px 0">Add the songs for this service. Each one can have its own key and capo here without changing the song itself.</p></li>';
   if (again) [...$('items').querySelectorAll('[data-mv]')].find(b => b.dataset.mv === again[0] && b.dataset.uid === again[1])?.focus();
@@ -865,10 +865,10 @@ function planSet(p, list) {
   let items = list.map(x => {
     let was = old?.items.find(i => i.pci === x.id && i.psong === x.song.id), s = was && songs.get(was.sid) || !was && (ownSong(x) || fresh.find(f => f.id === 'pc' + x.song.id));
     if (!was && s) was = old?.items.find(i => !i.pci && i.sid === s.id && !taken.has(i.uid));
-    if (was) { taken.add(was.uid); const moved = was.pkey && x.sound && was.pkey !== x.sound; return { ...was, ...(moved ? { key: x.sound, capo: s && x.sound === s.key ? s.capo || 0 : 0 } : {}), pci: x.id, psong: x.song.id, pkey: x.sound, practice: x.practice || was.practice || null, parts: x.parts?.length ? x.parts : was.parts || [] }; }
+    if (was) { taken.add(was.uid); const moved = was.pkey && x.sound && was.pkey !== x.sound; return { ...was, ...(moved ? { key: x.sound, capo: s && x.sound === s.key ? s.capo || 0 : 0 } : {}), pci: x.id, psong: x.song.id, pkey: x.sound, ask: x.ask || '', practice: x.practice || was.practice || null, parts: x.parts?.length ? x.parts : was.parts || [] }; }
     if (seen.has(x.id) && old?.items.every(i => i.pci !== x.id)) return null; // taken off by hand
     if (!s) { s = { ...blank(), ...M.planningCenterSong(x.song, { data: [{ attributes: x.arr.attributes, relationships: { keys: { data: [{ id: x.key.id }] } } }], included: [{ type: 'Key', id: x.key.id, attributes: x.key.attributes }] }), id: 'pc' + x.song.id }; fresh.push(s); }
-    const key = x.sound || s.key; return { uid: newId(), sid: s.id, title: s.title, key, capo: key === s.key ? s.capo || 0 : 0, pci: x.id, psong: x.song.id, pkey: x.sound, practice: x.practice || null, parts: x.parts || [] };
+    const key = x.sound || s.key; return { uid: newId(), sid: s.id, title: s.title, key, capo: key === s.key ? s.capo || 0 : 0, pci: x.id, psong: x.song.id, pkey: x.sound, ask: x.ask || '', practice: x.practice || null, parts: x.parts || [] };
   }).filter(Boolean);
   if (old && old.pc?.sig === sig) items = old.items.map(i => items.find(n => n.uid === i.uid) || i); // same plan as before, so the order here stands
   else if (old) old.items.forEach((i, n) => { if (i.pci || taken.has(i.uid)) return; const at = items.findIndex(x => x.uid === old.items[n - 1]?.uid); items.splice(at < 0 && n ? items.length : at + 1, 0, i); });

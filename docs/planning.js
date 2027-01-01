@@ -118,7 +118,7 @@
     const base = `service_types/${p.type}/plans/${p.plan}/`, [list, files] = await Promise.all([all(base + 'items?include=song,arrangement,key'), all(base + 'all_attachments').then(x => x.data, e => { if (e.code !== 'denied') throw e; return []; })]);
     const inc = new Map(list.included.map(x => [x.type + x.id, x])), of = (i, t) => { const id = rel(i, t.toLowerCase()); return inc.get(t + id) || { id, attributes: {} }; };
     return list.data.filter(i => i.attributes.item_type === 'song' && rel(i, 'song')).sort((a, b) => a.attributes.sequence - b.attributes.sequence).map(i => {
-      const item = { id: String(i.id), title: i.attributes.title || '', song: of(i, 'Song'), arr: of(i, 'Arrangement'), key: of(i, 'Key') };
+      const item = { id: String(i.id), title: i.attributes.title || '', ask: (i.attributes.description || '').replace(/\r\n?/g, '\n').trim(), song: of(i, 'Song'), arr: of(i, 'Arrangement'), key: of(i, 'Key') };
       item.sound = Music.validKey(item.key.attributes.starting_key) || Music.validKey((i.attributes.key_name || '').split(/[\s(]/)[0]) || ''; item.practice = pick(files, item, p.part); item.parts = parts(files, item, p.part); return item;
     });
   }

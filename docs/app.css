@@ -114,6 +114,7 @@ label small{font-weight:400;color:var(--mute);font-size:13px}
 .items li{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:4px;border-bottom:1px solid var(--line);padding:6px 0}
 .items .open{display:flex;gap:12px;align-items:center;text-align:left;border:0;padding:6px 4px;min-height:52px}
 .items .open strong{display:block;line-height:1.25}.items .open small{font-weight:400;color:var(--mute);font-size:14px}
+.items .ask{display:block;margin-top:3px;font-size:16px;font-weight:650;line-height:1.3;color:var(--chord);white-space:pre-line;overflow-wrap:anywhere}
 .items .k{flex:none;width:56px;font-size:20px;font-weight:800;color:var(--chord)}
 .items .mv{display:flex}
 .empty{flex:1;overflow:auto;display:grid;align-content:center;gap:16px;background:var(--wine);color:#fff;padding:32px clamp(20px,6vw,80px)}
