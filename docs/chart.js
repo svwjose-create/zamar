@@ -1,4 +1,4 @@
-// Turns a chord chart PDF from ChartBuilder (MultiTracks) or Worship Online into a Zamar song.
+// Turns a chord chart PDF from ChartBuilder (MultiTracks), Worship Online or SongSelect into a Zamar song.
 (root => {
   function finish(meta, out, count, bad, unsure) {
     const body = out.join('\n').trim(), sound = M.validKey(meta.key) || '', why = [];
@@ -12,6 +12,7 @@
   // pages: [{ w, items: [{ s, x, y, w, size, bold }], shapes: [{ x, y, w, h, n }] }], y counted up from the bottom.
   function read(pages) {
     if (pages.some(p => p.items.some(i => /worshiponline\.com/i.test(i.s)))) return online(pages);
+    if (pages.some(p => p.items.some(i => /^CCLI\s+(Song|License)/i.test(i.s)))) return select(pages);
     const all = pages.flatMap(p => p.items.map(i => ({ ...i, s: i.s.replace(/\u00a0/g, ' ') }))), tally = {};
     if (!all.some(i => /^Page:/.test(i.s))) return null;
     for (const i of all) if (!i.bold && i.s.trim()) { const k = i.size.toFixed(1); tally[k] = (tally[k] || 0) + i.s.length; }
@@ -89,6 +90,44 @@
     });
     return finish(meta, out, count, bad, 0);
   }
+  // SongSelect: bold chords, with small raised endings, starting right above their syllable.
+  function select(pages) {
+    const got = pages.map(p => ({ w: p.w, l: p.items.filter(i => i.s.trim()) })), tally = {}; for (const p of got) for (const i of p.l) if (!i.bold) { const k = i.size.toFixed(1); tally[k] = (tally[k] || 0) + i.s.length; }
+    const sizes = Object.keys(tally).map(Number), rows = l => { const out = []; for (const i of [...l].sort((a, b) => b.y - a.y || a.x - b.x)) { const r = out.find(q => Math.abs(q.y - i.y) < 2); if (r) r.l.push(i); else out.push({ y: i.y, l: [i] }); } for (const r of out) r.l.sort((a, b) => a.x - b.x); return out; };
+    const say = l => { let t = '', end = null; for (const i of l) { if (end !== null && i.x - end > 1) t += ' '; t += i.s; end = i.x + i.w; } return t.replace(/\s+/g, ' ').trim(); }, name = t => t.toLowerCase().replace(/(^|[\s(/-])\p{L}/gu, x => x.toUpperCase());
+    const info = rows(got[0].l).map(r => ({ y: r.y, t: say(r.l) })).find(r => /^Key\s*-/.test(r.t)); if (!info || !sizes.length) return null;
+    const below = got.flatMap((p, n) => p.l.filter(i => n || i.y < info.y - 2)), size = Math.max(...below.filter(i => !i.bold).map(i => i.size)), near = (i, k) => Math.abs(i.size / size - k) < .07;
+    const top = got[0].l.filter(i => i.y > info.y + 2), big = Math.max(...top.map(i => i.size)), by = rows(top.filter(i => i.size < big - 1 && i.x < got[0].w * .7)).map(r => say(r.l))[0] || '';
+    const meta = { title: rows(top.filter(i => i.size > big - 1)).map(r => say(r.l)).join(' '), artist: by.replace(/\b([B-HJ-Z]) (?=\p{Ll}{2})/gu, '$1').replace(/\s*\|\s*/g, ', '), key: /^Key\s*-\s*([A-G][#b♯♭]?m?)/.exec(info.t)?.[1].replace('♯', '#').replace('♭', 'b') || '', tempo: +/Tempo\s*-\s*([\d.]+)/.exec(info.t)?.[1] || 0, time: /Time\s*-\s*(\d+\/\d+)/.exec(info.t)?.[1] || '' };
+    const feet = got.flatMap(p => rows(p.l.filter(i => i.size < size * .7)).map(r => say(r.l))), c0 = feet.findIndex(t => /^©/.test(t)), c1 = feet.findIndex((t, n) => n > c0 && /^(For use|CCLI)/.test(t)); if (c0 >= 0) meta.copyright = feet.slice(c0, c1 > c0 ? c1 : c0 + 1).join(' ').replace(/\b([B-HJ-Z]) (?=\p{Ll}{2})/gu, '$1').replace(/w (?=(ay|ood)\b)/g, 'w');
+    const isHead = r => r.l.every(i => i.bold) && /[A-Z]{3}/.test(say(r.l)) && !/[a-z|]/.test(say(r.l)), full = (p, n) => p.l.filter(i => (near(i, 1) || near(i, .8)) && (n || i.y < info.y - 2));
+    const right = Math.min(...got.flatMap((p, n) => full(p, n).filter(i => near(i, 1) && i.bold && i.x > p.w / 2 && isHead({ l: [i] })).map(i => i.x))) - 3, out = [], bad = []; let count = 0;
+    got.forEach((p, n) => { for (const c of [0, 1]) {
+      const here = full(p, n).filter(i => (i.x >= right) === !!c), small = here.filter(i => near(i, .8)), lines = rows(here.filter(i => near(i, 1))); let held = null;
+      const show = t => !t.bold ? `[${t.s}]` : /^[|:]+$/.test(t.s) ? t.s : `[${t.s}]`, drop = () => { if (held) out.push(held.got.map(show).join(' ')); held = null; };
+      for (const r of lines) {
+        if (isHead(r)) { drop(); out.push('\n' + name(say(r.l)) + ':'); continue; }
+        if (r.l.some(i => i.bold)) {
+          drop(); const bits = [...r.l, ...small.filter(i => i.y > r.y + 1 && i.y < r.y + size * .5)].sort((a, b) => a.x - b.x), list = []; let end = -99, was = null;
+          for (const b of bits) { const t = b.s.trim(), bar = /^[|:]+$/.test(t); if (!was || b.x - end > size * .2 || bar || was.bar || was.bold !== b.bold) list.push(was = { x: b.x, s: '', bold: b.bold, bar }); was.s += t; end = b.x + b.w; }
+          for (const t of list) { t.s = t.s.replace(/♯/g, '#').replace(/♭/g, 'b'); const bare = /^\((.+)\)$/.exec(t.s)?.[1]; if (bare && M.isChord(bare)) t.s = bare; if (t.bold && !t.bar && !/^\(?N\.?C\.?\)?$/i.test(t.s)) { if (M.isChord(t.s)) count++; else bad.push(t.s); } }
+          held = { y: r.y, got: list, bars: list.some(t => t.bar) }; if (held.bars) drop(); continue;
+        }
+        if (held && held.y - r.y > size * 1.3) drop();
+        const cs = held ? held.got : []; held = null; let t = '', end = null;
+        for (const i of r.l) {
+          if (end !== null && i.x - end > size * .1) t += ' ';
+          while (cs.length && cs[0].x < i.x + 1.5) { const q = cs.shift(); t += show(q) + (Math.min(i.x, cs.length ? cs[0].x : i.x) - q.x > size * .5 ? ' ' : ''); }
+          const w = i.w / i.s.length; [...i.s].forEach((ch, k) => { while (k && cs.length && cs[0].x < i.x + k * w + w / 2) t += show(cs.shift()); t += ch; }); end = i.x + i.w;
+        }
+        if (cs.length) t += ' ' + cs.map(show).join(' ');
+        // Syllables are split with a dash where a chord falls or a note is held: "righteous - ness"
+        out.push(t.replace(/(\p{L}) +((?:\[[^\]]*\] ?)*) ?- *((?:\[[^\]]*\] ?)*)(?=\p{Ll})/gu, (m, a, b, c) => a + (b + c).replace(/\] (?!\[)/g, ']')).replace(/ {2,}/g, ' ').trim());
+      }
+      drop();
+    } });
+    return count ? finish(meta, out, count, bad, 0) : null;
+  }
   // Everything needed from the PDF, using pdf.js.
   async function pages(pdfjs, doc) {
     const N = pdfjs.OPS, out = [], mul = (m, t) => [m[0] * t[0] + m[2] * t[1], m[1] * t[0] + m[3] * t[1], m[0] * t[2] + m[2] * t[3], m[1] * t[2] + m[3] * t[3], m[0] * t[4] + m[2] * t[5] + m[4], m[1] * t[4] + m[3] * t[5] + m[5]];
@@ -111,5 +150,5 @@
     const pdfjs = await lib, job = pdfjs.getDocument({ data: new Uint8Array(data), isEvalSupported: false, disableFontFace: true, useSystemFonts: false, verbosity: 0 });
     try { return read(await pages(pdfjs, await job.promise)); } finally { job.destroy().catch(() => { }); }
   }
-  const M = root.Music; root.Chart = { read, pages, open };
+  const M = root.Music; root.Chart = { read, pages, open, knows: 3 }; // goes up when another kind of chart is learned, so that older tries are repeated
 })(typeof window === 'undefined' ? globalThis : window);

@@ -914,9 +914,9 @@ async function newSongs(asked) {
   const fromPdf = async (id, title, x, res) => {
     if (!window.Chart || !PL.charts) return null; let shut = false;
     for (const f of (await PL.charts(id, res)).slice(0, 4)) {
-      const was = mem.pdf[f.tag]; if (!asked && (was === 'no' || Date.now() - was < 864e5)) continue;
+      const was = mem.pdf[f.tag]; if (!asked && (was === 'no' + Chart.knows || Date.now() - was < 864e5)) continue;
       let data; try { data = await PL.file(f); } catch (e) { if (e.code === 'blocked' || e.code === 'denied') { mem.pdf[f.tag] = Date.now(); shut = true; continue; } throw e; }
-      let r; try { r = await Chart.open(data); } catch { } if (!r?.chords) { mem.pdf[f.tag] = r === undefined ? Date.now() : 'no'; continue; }
+      let r; try { r = await Chart.open(data); } catch { } if (!r?.chords) { mem.pdf[f.tag] = r === undefined ? Date.now() : 'no' + Chart.knows; continue; }
       delete mem.pdf[f.tag]; const y = withChart(x, r); if (!(res.included || []).some(k => k.attributes?.starting_key)) y.key = y.typed; return y;
     }
     if (shut) { const t = `${title} has a chart PDF that Zamar can’t open by itself. Save the PDF to Files, then use Import`; plans.news.push(t); if (!$('p-plans')) toast(t + '.'); }
@@ -927,10 +927,13 @@ async function newSongs(asked) {
     if (!own) { let x = make(s, res); if (!M.chordsOf(x.body).length) x = await fromPdf(id, x.title, x, res) || x; out.push(['songs/pc' + id, { ...x, updated: now }]); if (!M.chordsOf(x.body).length) mem.wait[id] = now; }
     adds.push({ uid: newId(), sid: own?.id || 'pc' + id, title: own?.title || s.attributes.title, psong: id }); mem.seen.push(id); names.push(s.attributes.title);
   }
-  // A song that came without chords is looked at again for half a year, and filled in only if nothing on it was changed here.
+  // A song that came without chords is looked at again for half a year, and filled in only if its words weren't changed here and nothing is handwritten on it.
+  const bare = s => s && !M.chordsOf(s.body).length && !s.ink, today = new Date(Date.now() - 864e5).toLocaleDateString('sv');
+  for (const set of sets.values()) if (set.date >= today) for (const i of set.items || []) if (i.psong && i.sid === 'pc' + i.psong && !mem.wait[i.psong] && bare(songs.get(i.sid))) mem.wait[i.psong] = Date.now();
   for (const [id, at] of Object.entries(mem.wait)) {
-    if (fresh.some(s => String(s.id) === id)) continue; const s = songs.get('pc' + id); if (!s || s.updated !== at || Date.now() - at > 180 * 864e5) { delete mem.wait[id]; continue; }
+    if (fresh.some(s => String(s.id) === id)) continue; const s = songs.get('pc' + id); if (!bare(s) || Date.now() - at > 180 * 864e5) { delete mem.wait[id]; continue; }
     const res = await PL.versions(id); let x = make({ attributes: { title: s.title, author: s.artist, ccli_number: s.ccli, copyright: s.copyright } }, res), got = M.chordsOf(x.body).length;
+    if (s.updated !== at) { const same = b => (b || '').replace(/\s+/g, ' ').trim(), was = same(x.body); if (s.body && !got && same(s.body) !== was) { delete mem.wait[id]; continue; } if (s.body && got) { delete mem.wait[id]; continue; } const { id: _, ...mine } = strip(s); x = { ...mine, body: x.body, typed: x.typed }; }
     if (!got) { const y = await fromPdf(id, s.title, x, res); if (y) { x = y; got = true; } } if (!got && (s.body || !x.body)) continue;
     const now = Date.now(); out.push(['songs/pc' + id, { ...strip(s), id: undefined, ...x, tags: [...(s.tags || []).filter(t => t !== 'Needs chords'), ...(got ? [] : ['Needs chords'])], updated: now }]); if (got) delete mem.wait[id]; else mem.wait[id] = now; plans.news.push(`${s.title} now has ${got ? 'chords' : 'words'}`);
   }
@@ -1171,7 +1174,7 @@ const act = {
   delset() { closeSheet(); del('sets', route.id); },
   pick() { sheet('Add songs', 'Tap each song to add it.', `<input id="pickq" type="search" placeholder="Search songs" aria-label="Search songs"><div class="pick" id="picks">${pickRows('')}</div>`); $('pickq').oninput = e => $('picks').innerHTML = pickRows(e.target.value); },
   lyrics() { const q = $('search').value; lyricsFor = lyricsFor === q ? null : q; renderList(); },
-  import() { act.files(); }, importmenu() { sheet('Import songs', '', '<div class="pick"><button data-act="pco"><span>From Planning Center<br><small>Choose songs from your church’s library</small></span></button><button data-act="files"><span>From files<br><small>ChartBuilder or Worship Online PDF, ChordPro, OnSong text, plain text or a backup</small></span></button></div>'); },
+  import() { act.files(); }, importmenu() { sheet('Import songs', '', '<div class="pick"><button data-act="pco"><span>From Planning Center<br><small>Choose songs from your church’s library</small></span></button><button data-act="files"><span>From files<br><small>ChartBuilder, SongSelect or Worship Online PDF, ChordPro, OnSong text, plain text or a backup</small></span></button></div>'); },
   files() { closeSheet(); $('file').value = ''; $('file').click(); }, backup, pco: openPco, pcogo: importPco, pcostop() { pco.stop = true; },
   pcoall() { const l = pcoShown(), on = l.some(x => !pco.sel.has(x.id)); l.forEach(x => on ? pco.sel.add(x.id) : pco.sel.delete(x.id)); drawPco(); },
   async hymns() { for (const h of HYMNS) if (!await put('songs', newId(), h)) return; const s = [...songs.values()].find(x => x.title === 'Amazing Grace'); if (s) go('song-' + s.id); },
