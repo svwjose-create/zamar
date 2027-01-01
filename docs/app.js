@@ -177,6 +177,7 @@ function mountSong(c) {
       <div class="step"><button class="pm" data-act="key-" aria-label="Key down a half step">−</button><button class="val" data-act="keys"><span>Key</span><strong id="v-key"></strong></button><button class="pm" data-act="key+" aria-label="Key up a half step">+</button></div>
       <div class="step"><button class="pm" data-act="capo-" aria-label="Capo down one fret">−</button><button class="val" data-act="capos"><span>Capo</span><strong id="v-capo"></strong></button><button class="pm" data-act="capo+" aria-label="Capo up one fret">+</button></div></div></div></div>
     ${order.length ? `<div id="order" aria-label="Song order">${order.map(o => `<button data-jump="${esc(o)}">${esc(o)}</button>`).join('')}</div>` : ''}
+    ${p && c.item.ask ? `<p id="ask" aria-label="Note for this service">${esc(c.item.ask)}</p>` : ''}
     <div id="flash" hidden></div>
     <div id="scroller" class="scrolls" tabindex="0" aria-label="Chord chart"><div id="paper"><div id="chart"></div><div id="notes"></div></div></div>
     <div id="changed" hidden><span></span><button data-act="resetkc">Reset</button><button class="solid" data-act="savekc">${p ? 'Save to setlist' : 'Save to song'}</button></div>
@@ -1166,7 +1167,7 @@ const act = {
   async newset() { const id = newId(); if (await put('sets', id, { name: 'New setlist', date: '', items: [] })) { go('set-' + id); $('s-name')?.select(); } },
   setmore() { sheet(sets.get(route.id).name, '', '<div class="pick"><button data-act="copyset">Copy list for the team</button><button data-act="dupset">Duplicate setlist</button><button data-act="delset">Delete setlist</button></div>'); },
   copyset() { const st = sets.get(route.id); closeSheet(); copy([st.name, st.date && fmtDate(st.date), '', ...(st.items || []).map((it, i) => { const s = songs.get(it.sid), c = s && ctxOf(s, it, ''); return `${i + 1}. ${s?.title || it.title}${c ? ` (${c.key}${c.capo ? ', capo ' + c.capo : ''})` : ''}`; })].filter(x => x !== false && x != null).join('\n'), 'Setlist copied.'); },
-  async dupset() { const st = sets.get(route.id), id = newId(); closeSheet(); if (await put('sets', id, { ...st, name: st.name + ' (copy)', date: '', items: (st.items || []).map(x => ({ ...x, uid: newId() })) })) go('set-' + id); },
+  async dupset() { const st = sets.get(route.id), id = newId(); closeSheet(); if (await put('sets', id, { ...st, name: st.name + ' (copy)', date: '', items: (st.items || []).map(({ ask, ...x }) => ({ ...x, uid: newId() })) })) go('set-' + id); },
   delset() { closeSheet(); del('sets', route.id); },
   pick() { sheet('Add songs', 'Tap each song to add it.', `<input id="pickq" type="search" placeholder="Search songs" aria-label="Search songs"><div class="pick" id="picks">${pickRows('')}</div>`); $('pickq').oninput = e => $('picks').innerHTML = pickRows(e.target.value); },
   lyrics() { const q = $('search').value; lyricsFor = lyricsFor === q ? null : q; renderList(); },
